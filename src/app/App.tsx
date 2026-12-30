@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { FolderOpen, GitBranch, Plus, X } from 'lucide-react';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { CommitDetailPanel } from '../features/repository/CommitDetailPanel';
-import { CommitHistoryList } from '../features/repository/CommitHistoryList';
+import { CommitWorkspaceView } from '../features/repository/CommitWorkspaceView';
 import { ReferencesSidebar } from '../features/repository/ReferencesSidebar';
 import {
   loadRecentRepositories,
@@ -16,6 +16,7 @@ import { tauriRepoLensApi, type RepoLensApi } from '../services/tauriClient';
 import {
   normalizeAppError,
   type AppError,
+  type CommitGraph,
   type CommitHistory,
   type HistoryOptions,
   type RepositorySummary,
@@ -26,6 +27,7 @@ interface SessionTab {
   sessionId: string;
   summary: RepositorySummary;
   history: CommitHistory;
+  graph: CommitGraph;
   historyLimit: number;
   includeRemoteBranches: boolean;
   includeTags: boolean;
@@ -46,6 +48,7 @@ type WorkspaceAction =
       sessionId: string;
       summary: RepositorySummary | null;
       history: CommitHistory;
+      graph: CommitGraph;
       historyLimit: number;
       includeRemoteBranches: boolean;
       includeTags: boolean;
@@ -116,6 +119,7 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
           ...tab,
           summary: nextSummary,
           history: action.history,
+          graph: action.graph,
           historyLimit: action.historyLimit,
           includeRemoteBranches: action.includeRemoteBranches,
           includeTags: action.includeTags,
@@ -219,12 +223,17 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           return;
         }
 
-        const history = await api.getCommitHistory(opened.sessionId, {
+        const initialOptions: HistoryOptions = {
           limit: DEFAULT_LIMIT,
           includeRemoteBranches: true,
           includeTags: true,
           referenceFilter: null,
-        });
+        };
+
+        const [history, graph] = await Promise.all([
+          api.getCommitHistory(opened.sessionId, initialOptions),
+          api.getCommitGraph(opened.sessionId, initialOptions),
+        ]);
 
         if (seq !== openSeqRef.current) {
           if (!alreadyExisted) {
@@ -238,6 +247,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           sessionId: opened.sessionId,
           summary: opened.summary,
           history,
+          graph,
           historyLimit: DEFAULT_LIMIT,
           includeRemoteBranches: true,
           includeTags: true,
@@ -304,8 +314,9 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           referenceFilter,
         };
 
-        const [history, summary] = await Promise.all([
+        const [history, graph, summary] = await Promise.all([
           api.getCommitHistory(sessionId, options),
+          api.getCommitGraph(sessionId, options),
           refreshSummary ? api.getRepositorySummary(sessionId, nextLimit) : Promise.resolve(null),
         ]);
 
@@ -318,6 +329,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           sessionId,
           summary,
           history,
+          graph,
           historyLimit: nextLimit,
           includeRemoteBranches,
           includeTags,
@@ -530,9 +542,11 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
               }
             />
 
-            <CommitHistoryList
-              key={`history-${activeSession.sessionId}`}
+            <CommitWorkspaceView
+              key={`workspace-${activeSession.sessionId}`}
+              sessionKey={activeSession.sessionId}
               history={activeSession.history}
+              graph={activeSession.graph}
               selectedCommitOid={activeSession.selectedCommitOid}
               includeRemoteBranches={activeSession.includeRemoteBranches}
               includeTags={activeSession.includeTags}

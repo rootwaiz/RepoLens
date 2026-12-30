@@ -1,17 +1,19 @@
-import { useDeferredValue, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AlertTriangle, CircleDot, GitMerge } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { CircleDot, GitMerge } from 'lucide-react';
 import { DecorationBadge } from '../../components/StatusBadge';
 import type { CommitHistory, CommitSummary } from '../../types/repository';
 
 interface CommitHistoryListProps {
   history: CommitHistory;
+  filteredCommits: CommitSummary[];
   selectedCommitOid: string | null;
-  includeRemoteBranches: boolean;
-  includeTags: boolean;
-  onToggleRemoteBranches: (next: boolean) => void;
-  onToggleTags: (next: boolean) => void;
   onSelectCommit: (oid: string) => void;
 }
+
+const VIRTUALIZE_THRESHOLD = 150;
+const ROW_STRIDE_PX = 50;
+const OVERSCAN_ROWS = 8;
+const FALLBACK_VIEWPORT_HEIGHT = 480;
 
 function formatTimestamp(seconds: number): string {
   const date = new Date(seconds * 1000);
@@ -27,43 +29,143 @@ function formatTimestamp(seconds: number): string {
   });
 }
 
-function matchesSearch(commit: CommitSummary, needle: string): boolean {
-  if (!needle) {
-    return true;
-  }
-  return (
-    commit.oid.toLowerCase().includes(needle) ||
-    commit.shortOid.toLowerCase().includes(needle) ||
-    commit.summary.toLowerCase().includes(needle) ||
-    commit.authorName.toLowerCase().includes(needle) ||
-    commit.authorEmail.toLowerCase().includes(needle)
-  );
-}
-
 export function CommitHistoryList({
   history,
+  filteredCommits,
   selectedCommitOid,
-  includeRemoteBranches,
-  includeTags,
-  onToggleRemoteBranches,
-  onToggleTags,
   onSelectCommit,
 }: CommitHistoryListProps) {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [mergesOnly, setMergesOnly] = useState(false);
-  const deferredQuery = useDeferredValue(searchQuery);
-  const searchInputId = useId();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingFocusOidRef = useRef<string | null>(null);
+  const lastSyncedOidRef = useRef<string | null>(null);
 
-  const filteredCommits = useMemo(() => {
-    const needle = deferredQuery.trim().toLowerCase();
-    return history.commits.filter((commit) => {
-      if (mergesOnly && !commit.isMerge) {
-        return false;
+  const [scrollState, setScrollState] = useState({
+    scrollTop: 0,
+    clientHeight: FALLBACK_VIEWPORT_HEIGHT,
+  });
+
+  const shouldVirtualize = filteredCommits.length > VIRTUALIZE_THRESHOLD;
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !shouldVirtualize) {
+      return;
+    }
+
+    const updateBounds = () => {
+      setScrollState({
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight > 0 ? el.clientHeight : FALLBACK_VIEWPORT_HEIGHT,
+      });
+    };
+
+    updateBounds();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(updateBounds);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shouldVirtualize]);
+
+  const maxScrollTop = shouldVirtualize
+    ? Math.max(0, filteredCommits.length * ROW_STRIDE_PX - scrollState.clientHeight)
+    : 0;
+  const clampedScrollTop = shouldVirtualize
+    ? Math.max(0, Math.min(scrollState.scrollTop, maxScrollTop))
+    : 0;
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !shouldVirtualize) {
+      return;
+    }
+    if (el.scrollTop > maxScrollTop) {
+      el.scrollTop = maxScrollTop;
+    }
+    setScrollState((prev) =>
+      prev.scrollTop > maxScrollTop ? { ...prev, scrollTop: maxScrollTop } : prev,
+    );
+  }, [shouldVirtualize, maxScrollTop]);
+
+  useEffect(() => {
+    if (!selectedCommitOid || lastSyncedOidRef.current === selectedCommitOid) {
+      return;
+    }
+    lastSyncedOidRef.current = selectedCommitOid;
+
+    const selectedIdx = filteredCommits.findIndex((c) => c.oid === selectedCommitOid);
+    if (selectedIdx < 0) {
+      return;
+    }
+
+    if (!shouldVirtualize) {
+      const btn = rowButtonRefs.current.get(selectedCommitOid);
+      if (btn && typeof btn.scrollIntoView === 'function') {
+        btn.scrollIntoView({ block: 'nearest' });
       }
-      return matchesSearch(commit, needle);
-    });
-  }, [history.commits, deferredQuery, mergesOnly]);
+      return;
+    }
+
+    const el = scrollRef.current;
+    if (!el) {
+      return;
+    }
+    const effectiveHeight = el.clientHeight > 0 ? el.clientHeight : scrollState.clientHeight;
+    const itemTop = selectedIdx * ROW_STRIDE_PX;
+    const itemBottom = itemTop + ROW_STRIDE_PX;
+    const viewTop = Math.min(el.scrollTop, maxScrollTop);
+    const viewBottom = viewTop + effectiveHeight;
+
+    if (itemTop < viewTop || itemBottom > viewBottom) {
+      const nextTop = Math.min(
+        maxScrollTop,
+        Math.max(0, itemTop - Math.floor(effectiveHeight / 2)),
+      );
+      el.scrollTop = nextTop;
+      setScrollState({
+        scrollTop: nextTop,
+        clientHeight: effectiveHeight,
+      });
+    }
+  }, [selectedCommitOid, filteredCommits, shouldVirtualize, maxScrollTop, scrollState.clientHeight]);
+
+  const startIdx = shouldVirtualize
+    ? Math.min(
+        Math.max(0, filteredCommits.length - 1),
+        Math.max(0, Math.floor(clampedScrollTop / ROW_STRIDE_PX) - OVERSCAN_ROWS),
+      )
+    : 0;
+  const endIdx = shouldVirtualize
+    ? Math.min(
+        filteredCommits.length - 1,
+        Math.ceil((clampedScrollTop + scrollState.clientHeight) / ROW_STRIDE_PX) + OVERSCAN_ROWS,
+      )
+    : filteredCommits.length - 1;
+
+  const visibleCommits = useMemo(
+    () => (filteredCommits.length === 0 ? [] : filteredCommits.slice(startIdx, endIdx + 1)),
+    [filteredCommits, startIdx, endIdx],
+  );
+
+  const topSpacerHeight = shouldVirtualize ? startIdx * ROW_STRIDE_PX : 0;
+  const bottomSpacerHeight = shouldVirtualize
+    ? Math.max(0, (filteredCommits.length - 1 - endIdx) * ROW_STRIDE_PX)
+    : 0;
+
+  useEffect(() => {
+    if (!pendingFocusOidRef.current) {
+      return;
+    }
+    const targetOid = pendingFocusOidRef.current;
+    const btn = rowButtonRefs.current.get(targetOid);
+    if (btn) {
+      btn.focus();
+      pendingFocusOidRef.current = null;
+    }
+  }, [visibleCommits]);
 
   function handleListKeyDown(event: KeyboardEvent<HTMLUListElement>) {
     if (filteredCommits.length === 0) {
@@ -86,167 +188,136 @@ export function CommitHistoryList({
 
     event.preventDefault();
     const nextCommit = filteredCommits[nextIndex];
-    if (nextCommit) {
-      onSelectCommit(nextCommit.oid);
-      rowButtonRefs.current.get(nextCommit.oid)?.focus();
+    if (!nextCommit) {
+      return;
+    }
+
+    onSelectCommit(nextCommit.oid);
+    const immediateBtn = rowButtonRefs.current.get(nextCommit.oid);
+    if (immediateBtn) {
+      immediateBtn.focus();
+    } else {
+      pendingFocusOidRef.current = nextCommit.oid;
+      const el = scrollRef.current;
+      if (el) {
+        const targetTop = nextIndex * ROW_STRIDE_PX;
+        el.scrollTop = Math.max(0, targetTop - Math.floor(scrollState.clientHeight / 2));
+        setScrollState((prev) => ({
+          ...prev,
+          scrollTop: el.scrollTop,
+        }));
+      }
     }
   }
 
   return (
-    <section className="history-pane" aria-label="Commit history">
-      <div className="history-toolbar">
-        <div className="search-box">
-          <label htmlFor={searchInputId} className="visually-hidden">
-            Search commits by message, author, or hash
-          </label>
-          <input
-            id={searchInputId}
-            type="search"
-            className="input"
-            placeholder="Search commits by message, author, email, or hash..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
+    <div
+      ref={scrollRef}
+      className="history-scroll scroller"
+      onScroll={(e) => {
+        if (!shouldVirtualize) {
+          return;
+        }
+        const target = e.currentTarget;
+        setScrollState({
+          scrollTop: target.scrollTop,
+          clientHeight: target.clientHeight > 0 ? target.clientHeight : FALLBACK_VIEWPORT_HEIGHT,
+        });
+      }}
+    >
+      {history.isEmpty ? (
+        <div className="empty-state">
+          <h2>Empty Repository</h2>
+          <p>
+            This repository has no commits yet
+            {history.references.head.kind === 'unborn' && history.references.head.branchName
+              ? ` (unborn branch "${history.references.head.branchName}")`
+              : ''}
+            . Create an initial commit to begin exploring history.
+          </p>
         </div>
-
-        <label className="checkbox-label">
-          <input
-            type="checkbox"
-            checked={includeRemoteBranches}
-            onChange={(e) => onToggleRemoteBranches(e.target.checked)}
-          />
-          <span>Remotes</span>
-        </label>
-
-        <label className="checkbox-label">
-          <input
-            type="checkbox"
-            checked={includeTags}
-            onChange={(e) => onToggleTags(e.target.checked)}
-          />
-          <span>Tags</span>
-        </label>
-
-        <label className="checkbox-label">
-          <input
-            type="checkbox"
-            checked={mergesOnly}
-            onChange={(e) => setMergesOnly(e.target.checked)}
-          />
-          <span>Merges only</span>
-        </label>
-
-        <div className="history-meta" aria-live="polite">
-          <span>
-            Showing {filteredCommits.length.toLocaleString()} of{' '}
-            {history.visibleCommitCount.toLocaleString()} commits
-          </span>
+      ) : filteredCommits.length === 0 ? (
+        <div className="empty-state">
+          <h2>No Matching Commits</h2>
+          <p>Try clearing the search query or adjusting branch and merge filters.</p>
         </div>
-      </div>
+      ) : (
+        <ul
+          className="commit-table"
+          aria-label="Commits"
+          style={
+            shouldVirtualize
+              ? {
+                  paddingTop: topSpacerHeight + 6,
+                  paddingBottom: bottomSpacerHeight + 6,
+                }
+              : undefined
+          }
+          onKeyDown={handleListKeyDown}
+        >
+          {visibleCommits.map((commit, offset) => {
+            const actualIndex = startIdx + offset;
+            const isSelected = commit.oid === selectedCommitOid;
+            return (
+              <li
+                key={commit.oid}
+                className={!shouldVirtualize && actualIndex >= 25 ? 'commit-row-item' : undefined}
+              >
+                <button
+                  ref={(el) => {
+                    if (el) {
+                      rowButtonRefs.current.set(commit.oid, el);
+                    } else {
+                      rowButtonRefs.current.delete(commit.oid);
+                    }
+                  }}
+                  type="button"
+                  className={isSelected ? 'commit-row-btn is-selected' : 'commit-row-btn'}
+                  aria-pressed={isSelected}
+                  onClick={() => onSelectCommit(commit.oid)}
+                >
+                  <span className="commit-oid">{commit.shortOid}</span>
 
-      {history.historyTruncated ? (
-        <div className="banner banner-warn" style={{ margin: '10px 14px 0' }}>
-          <div className="banner-content">
-            <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
-            <span>
-              History is truncated at {history.historyLimit.toLocaleString()} commits (
-              {history.missingParentIds.length} boundary parent commit
-              {history.missingParentIds.length === 1 ? '' : 's'} not loaded). Increase the limit to
-              inspect older commits.
-            </span>
-          </div>
-        </div>
-      ) : history.missingParentIds.length > 0 ? (
-        <div className="banner banner-warn" style={{ margin: '10px 14px 0' }}>
-          <div className="banner-content">
-            <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
-            <span>
-              {history.missingParentIds.length} boundary parent commit
-              {history.missingParentIds.length === 1 ? ' is' : 's are'} unavailable in local history.
-            </span>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="history-scroll scroller">
-        {history.isEmpty ? (
-          <div className="empty-state">
-            <h2>Empty Repository</h2>
-            <p>
-              This repository has no commits yet
-              {history.references.head.kind === 'unborn' && history.references.head.branchName
-                ? ` (unborn branch "${history.references.head.branchName}")`
-                : ''}
-              . Create an initial commit to begin exploring history.
-            </p>
-          </div>
-        ) : filteredCommits.length === 0 ? (
-          <div className="empty-state">
-            <h2>No Matching Commits</h2>
-            <p>Try clearing the search query or adjusting branch and merge filters.</p>
-          </div>
-        ) : (
-          <ul className="commit-table" aria-label="Commits" onKeyDown={handleListKeyDown}>
-            {filteredCommits.map((commit, index) => {
-              const isSelected = commit.oid === selectedCommitOid;
-              return (
-                <li key={commit.oid} className={index >= 25 ? 'commit-row-item' : undefined}>
-                  <button
-                    ref={(el) => {
-                      if (el) {
-                        rowButtonRefs.current.set(commit.oid, el);
-                      } else {
-                        rowButtonRefs.current.delete(commit.oid);
-                      }
-                    }}
-                    type="button"
-                    className={isSelected ? 'commit-row-btn is-selected' : 'commit-row-btn'}
-                    aria-pressed={isSelected}
-                    onClick={() => onSelectCommit(commit.oid)}
-                  >
-                    <span className="commit-oid">{commit.shortOid}</span>
-
-                    <span className="commit-main">
-                      <span className="commit-summary-line">
-                        {commit.isMerge ? (
-                          <GitMerge
-                            size={14}
-                            aria-label="Merge commit"
-                            style={{ color: 'var(--accent-text)', flexShrink: 0 }}
-                          />
-                        ) : null}
-                        {commit.isRoot ? (
-                          <CircleDot
-                            size={14}
-                            aria-label="Root commit"
-                            style={{ color: 'var(--branch-local-text)', flexShrink: 0 }}
-                          />
-                        ) : null}
-                        <span className="commit-summary-text">
-                          {commit.summary.trim() || '(no commit message)'}
-                        </span>
-                      </span>
-
-                      {commit.decorations.length > 0 ? (
-                        <span className="commit-decorations">
-                          {commit.decorations.map((dec) => (
-                            <DecorationBadge key={dec.fullName} decoration={dec} />
-                          ))}
-                        </span>
+                  <span className="commit-main">
+                    <span className="commit-summary-line">
+                      {commit.isMerge ? (
+                        <GitMerge
+                          size={14}
+                          aria-label="Merge commit"
+                          style={{ color: 'var(--accent-text)', flexShrink: 0 }}
+                        />
                       ) : null}
+                      {commit.isRoot ? (
+                        <CircleDot
+                          size={14}
+                          aria-label="Root commit"
+                          style={{ color: 'var(--branch-local-text)', flexShrink: 0 }}
+                        />
+                      ) : null}
+                      <span className="commit-summary-text">
+                        {commit.summary.trim() || '(no commit message)'}
+                      </span>
                     </span>
 
-                    <span className="commit-author-meta">
-                      <span>{commit.authorName.trim() || 'Unknown Author'}</span>
-                      <span>{formatTimestamp(commit.authorTimestamp)}</span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-    </section>
+                    {commit.decorations.length > 0 ? (
+                      <span className="commit-decorations">
+                        {commit.decorations.map((dec) => (
+                          <DecorationBadge key={dec.fullName} decoration={dec} />
+                        ))}
+                      </span>
+                    ) : null}
+                  </span>
+
+                  <span className="commit-author-meta">
+                    <span>{commit.authorName.trim() || 'Unknown Author'}</span>
+                    <span>{formatTimestamp(commit.authorTimestamp)}</span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }

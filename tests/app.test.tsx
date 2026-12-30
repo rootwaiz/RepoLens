@@ -2,7 +2,12 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
 import type { RepoLensApi } from '../src/services/tauriClient';
-import type { CommitHistory, OpenedSessionDto, RepositorySummary } from '../src/types/repository';
+import type {
+  CommitGraph,
+  CommitHistory,
+  OpenedSessionDto,
+  RepositorySummary,
+} from '../src/types/repository';
 
 function createFixtureApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
   const summary: RepositorySummary = {
@@ -157,6 +162,101 @@ function createFixtureApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
     },
   };
 
+  const graph: CommitGraph = {
+    nodes: [
+      {
+        oid: '1111111111111111111111111111111111111111',
+        shortOid: '1111111',
+        summary: 'Merge feature/graph into main',
+        authorName: 'Waiz',
+        authorTimestamp: 1_700_000_200,
+        parentOids: [
+          '2222222222222222222222222222222222222222',
+          '3333333333333333333333333333333333333333',
+        ],
+        lane: 0,
+        row: 0,
+        isRoot: false,
+        isMerge: true,
+        hasMissingParents: false,
+        decorations: history.commits[0]!.decorations,
+      },
+      {
+        oid: '2222222222222222222222222222222222222222',
+        shortOid: '2222222',
+        summary: 'Add core commit traversal',
+        authorName: 'Alice',
+        authorTimestamp: 1_700_000_100,
+        parentOids: ['3333333333333333333333333333333333333333'],
+        lane: 0,
+        row: 1,
+        isRoot: false,
+        isMerge: false,
+        hasMissingParents: false,
+        decorations: [],
+      },
+      {
+        oid: '3333333333333333333333333333333333333333',
+        shortOid: '3333333',
+        summary: 'Initial repository scaffold',
+        authorName: 'Waiz',
+        authorTimestamp: 1_700_000_000,
+        parentOids: [],
+        lane: 0,
+        row: 2,
+        isRoot: true,
+        isMerge: false,
+        hasMissingParents: false,
+        decorations: history.commits[2]!.decorations,
+      },
+    ],
+    edges: [
+      {
+        fromOid: '1111111111111111111111111111111111111111',
+        toOid: '2222222222222222222222222222222222222222',
+        fromRow: 0,
+        fromLane: 0,
+        toRow: 1,
+        toLane: 0,
+        routeLane: 0,
+        parentIndex: 0,
+        isMergeEdge: false,
+        isBoundary: false,
+      },
+      {
+        fromOid: '1111111111111111111111111111111111111111',
+        toOid: '3333333333333333333333333333333333333333',
+        fromRow: 0,
+        fromLane: 0,
+        toRow: 2,
+        toLane: 0,
+        routeLane: 1,
+        parentIndex: 1,
+        isMergeEdge: true,
+        isBoundary: false,
+      },
+      {
+        fromOid: '2222222222222222222222222222222222222222',
+        toOid: '3333333333333333333333333333333333333333',
+        fromRow: 1,
+        fromLane: 0,
+        toRow: 2,
+        toLane: 0,
+        routeLane: 0,
+        parentIndex: 0,
+        isMergeEdge: false,
+        isBoundary: false,
+      },
+    ],
+    references: history.references,
+    visibleCommitCount: 3,
+    historyTruncated: false,
+    historyLimit: 2000,
+    missingParentIds: [],
+    isEmpty: false,
+    laneCount: 2,
+  };
+
   return {
     pickRepositoryDirectory: vi.fn(async () => 'C:\\projects\\RepoLens'),
     openRepository: vi.fn(async () => ({
@@ -167,6 +267,7 @@ function createFixtureApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
     getRepositorySummary: vi.fn(async () => summary),
     getReferences: vi.fn(async () => history.references),
     getCommitHistory: vi.fn(async () => history),
+    getCommitGraph: vi.fn(async () => graph),
     ...overrides,
   };
 }
@@ -297,6 +398,12 @@ describe('RepoLens Phase 1 UI', () => {
         includeTags: true,
         referenceFilter: 'refs/heads/feature/graph',
       });
+      expect(api.getCommitGraph).toHaveBeenLastCalledWith('session-1', {
+        limit: 2000,
+        includeRemoteBranches: true,
+        includeTags: true,
+        referenceFilter: 'refs/heads/feature/graph',
+      });
     });
 
     // Filtering should not trigger a duplicate getRepositorySummary revwalk
@@ -364,6 +471,52 @@ describe('RepoLens Phase 1 UI', () => {
           },
         }),
       ),
+      getCommitGraph: vi.fn(
+        async (): Promise<CommitGraph> => ({
+          nodes: [
+            {
+              oid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              shortOid: 'aaaaaaa',
+              summary: 'Tip commit at truncation boundary',
+              authorName: 'Waiz',
+              authorTimestamp: 1_700_000_500,
+              parentOids: ['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+              lane: 0,
+              row: 0,
+              isRoot: false,
+              isMerge: false,
+              hasMissingParents: true,
+              decorations: [],
+            },
+          ],
+          edges: [
+            {
+              fromOid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              toOid: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+              fromRow: 0,
+              fromLane: 0,
+              toRow: null,
+              toLane: null,
+              routeLane: 0,
+              parentIndex: 0,
+              isMergeEdge: false,
+              isBoundary: true,
+            },
+          ],
+          references: {
+            head: { kind: 'detached', oid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+            localBranches: [],
+            remoteBranches: [],
+            tags: [],
+          },
+          visibleCommitCount: 1,
+          historyTruncated: true,
+          historyLimit: 1,
+          missingParentIds: ['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+          isEmpty: false,
+          laneCount: 1,
+        }),
+      ),
     });
 
     render(<App api={api} />);
@@ -413,6 +566,24 @@ describe('RepoLens Phase 1 UI', () => {
             remoteBranches: [],
             tags: [],
           },
+        }),
+      ),
+      getCommitGraph: vi.fn(
+        async (): Promise<CommitGraph> => ({
+          nodes: [],
+          edges: [],
+          references: {
+            head: { kind: 'unborn', branchName: 'main' },
+            localBranches: [],
+            remoteBranches: [],
+            tags: [],
+          },
+          visibleCommitCount: 0,
+          historyTruncated: false,
+          historyLimit: 2000,
+          missingParentIds: [],
+          isEmpty: true,
+          laneCount: 0,
         }),
       ),
     });

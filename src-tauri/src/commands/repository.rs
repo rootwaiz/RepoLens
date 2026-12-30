@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use repolens_core::{
-    discover_references, open_repository_at, read_commit_history, summarize_repository,
-    CommitHistory, ErrorCode, HistoryOptions, ReferencesSnapshot, RepositorySummary,
+    build_commit_graph, discover_references, open_repository_at, read_commit_history,
+    summarize_repository, CommitGraph, CommitHistory, ErrorCode, HistoryOptions,
+    ReferencesSnapshot, RepositorySummary,
 };
 use serde::Serialize;
 use tauri::State;
@@ -134,6 +135,24 @@ pub async fn get_commit_history(
     run_blocking(move || {
         let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
         read_commit_history(&opened.repo, &opts).map_err(AppError::from)
+    })
+    .await
+}
+
+/// Computes the deterministic topological commit graph and lane layout for an open session.
+#[tauri::command]
+pub async fn get_commit_graph(
+    session_id: String,
+    options: Option<HistoryOptions>,
+    state: State<'_, AppState>,
+) -> Result<CommitGraph, AppError> {
+    let uuid = parse_session_uuid(&session_id)?;
+    let canonical_path = state.sessions.resolve_path(uuid)?;
+    let opts = options.unwrap_or_default();
+
+    run_blocking(move || {
+        let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
+        build_commit_graph(&opened.repo, &opts).map_err(AppError::from)
     })
     .await
 }

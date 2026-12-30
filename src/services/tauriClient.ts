@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 
 import type {
+  CommitGraph,
   CommitHistory,
   HistoryOptions,
   OpenedSessionDto,
@@ -16,6 +17,7 @@ export interface RepoLensApi {
   getRepositorySummary: (sessionId: string, limit?: number) => Promise<RepositorySummary>;
   getReferences: (sessionId: string) => Promise<ReferencesSnapshot>;
   getCommitHistory: (sessionId: string, options?: HistoryOptions) => Promise<CommitHistory>;
+  getCommitGraph: (sessionId: string, options?: HistoryOptions) => Promise<CommitGraph>;
 }
 
 function assertTauriRuntime(): void {
@@ -69,6 +71,14 @@ export const tauriRepoLensApi: RepoLensApi = {
   async getCommitHistory(sessionId: string, options?: HistoryOptions): Promise<CommitHistory> {
     assertTauriRuntime();
     return invoke<CommitHistory>('get_commit_history', {
+      sessionId,
+      options: options ?? null,
+    });
+  },
+
+  async getCommitGraph(sessionId: string, options?: HistoryOptions): Promise<CommitGraph> {
+    assertTauriRuntime();
+    return invoke<CommitGraph>('get_commit_graph', {
       sessionId,
       options: options ?? null,
     });

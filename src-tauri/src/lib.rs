@@ -15,6 +15,7 @@ pub fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
             commands::repository::get_repository_summary,
             commands::repository::get_references,
             commands::repository::get_commit_history,
+            commands::repository::get_commit_graph,
         ])
 }
 
@@ -32,7 +33,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use git2::{Repository, Signature, Time};
-    use repolens_core::{CommitHistory, ErrorCode, ReferencesSnapshot, RepositorySummary};
+    use repolens_core::{
+        CommitGraph, CommitHistory, ErrorCode, ReferencesSnapshot, RepositorySummary,
+    };
     use serde::Deserialize;
     use tauri::{http::HeaderMap, ipc::InvokeBody, Manager};
     use tempfile::TempDir;
@@ -172,6 +175,30 @@ mod tests {
         assert_eq!(history.history_limit, 50);
         assert_eq!(history.commits[0].summary, "Initial commit");
 
+        // 5b. Get commit graph via IPC with partial options
+        let graph_body = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_graph",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": { "limit": 50 }
+                }),
+            ),
+        )
+        .expect("get_commit_graph succeeds with partial options");
+        let graph: CommitGraph = graph_body.deserialize().expect("deserialize graph");
+        assert_eq!(graph.visible_commit_count, 1);
+        assert_eq!(graph.lane_count, 1);
+        assert_eq!(graph.nodes[0].lane, 0);
+        assert_eq!(graph.nodes[0].row, 0);
+        assert_eq!(graph.nodes[0].decorations.len(), 2);
+        assert!(graph.nodes[0]
+            .decorations
+            .iter()
+            .any(|d| d.name == "v0.1.0"));
+        assert!(graph.nodes[0].decorations.iter().any(|d| d.is_head));
+
         // 6. Close session via IPC and verify subsequent calls return RepositoryNotFound
         tauri::test::get_ipc_response(
             &webview,
@@ -193,5 +220,17 @@ mod tests {
         let closed_parsed: ErrorPayload =
             serde_json::from_value(closed_err).expect("deserialize closed AppError");
         assert_eq!(closed_parsed.code, ErrorCode::RepositoryNotFound);
+
+        let closed_graph_err = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_graph",
+                serde_json::json!({ "sessionId": opened.session_id, "options": null }),
+            ),
+        )
+        .expect_err("closed session get_commit_graph returns error");
+        let closed_graph_parsed: ErrorPayload =
+            serde_json::from_value(closed_graph_err).expect("deserialize closed graph AppError");
+        assert_eq!(closed_graph_parsed.code, ErrorCode::RepositoryNotFound);
     }
 }

@@ -93,6 +93,46 @@ export interface CommitHistory {
   references: ReferencesSnapshot;
 }
 
+export interface GraphEdge {
+  fromOid: string;
+  toOid: string;
+  fromRow: number;
+  fromLane: number;
+  toRow: number | null;
+  toLane: number | null;
+  routeLane: number;
+  parentIndex: number;
+  isMergeEdge: boolean;
+  isBoundary: boolean;
+}
+
+export interface GraphNode {
+  oid: string;
+  shortOid: string;
+  summary: string;
+  authorName: string;
+  authorTimestamp: number;
+  parentOids: string[];
+  lane: number;
+  row: number;
+  isRoot: boolean;
+  isMerge: boolean;
+  hasMissingParents: boolean;
+  decorations: ReferenceDecoration[];
+}
+
+export interface CommitGraph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  references: ReferencesSnapshot;
+  visibleCommitCount: number;
+  historyTruncated: boolean;
+  historyLimit: number;
+  missingParentIds: string[];
+  isEmpty: boolean;
+  laneCount: number;
+}
+
 export interface RepositorySummary {
   name: string;
   path: string;
