@@ -536,16 +536,41 @@
 }
 
 /* Three-pane workspace grid */
+.workspace-nav {
+  display: flex;
+  align-items: center;
+}
+
+.workspace-view-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg-app);
+}
+
 .workspace-body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 360px;
+  grid-template-columns: 250px minmax(0, 1fr) 430px;
 }
 
-@media (max-width: 1120px) {
+.workspace-body.is-inspector-expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace-body.is-inspector-expanded .sidebar-pane,
+.workspace-body.is-inspector-expanded .history-pane {
+  display: none;
+}
+
+.workspace-body.is-inspector-expanded .inspector-pane {
+  border-left: 0;
+}
+
+@media (max-width: 1180px) {
   .workspace-body {
-    grid-template-columns: 220px minmax(0, 1fr) 300px;
+    grid-template-columns: 220px minmax(0, 1fr) 360px;
   }
 }
 

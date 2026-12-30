@@ -153,6 +153,192 @@ export interface OpenedSessionDto {
   summary: RepositorySummary;
 }
 
+export type ParentComparisonMode = 'parent' | 'firstParent' | 'emptyTree';
+
+export type FileChangeStatus =
+  | 'added'
+  | 'modified'
+  | 'deleted'
+  | 'renamed'
+  | 'copied'
+  | 'typechange';
+
+export interface ChangedFileSummary {
+  path: string;
+  oldPath: string | null;
+  status: FileChangeStatus;
+  isBinary: boolean;
+  additions: number;
+  deletions: number;
+}
+
+export interface DiffOptions {
+  maxFiles?: number;
+  maxLines?: number;
+  maxBytes?: number;
+}
+
+export interface CommitDetail {
+  oid: string;
+  shortOid: string;
+  summary: string;
+  message: string;
+  authorName: string;
+  authorEmail: string;
+  authorTimestamp: number;
+  authorOffsetMinutes: number;
+  committerName: string;
+  committerEmail: string;
+  committerTimestamp: number;
+  committerOffsetMinutes: number;
+  parentOids: string[];
+  isRoot: boolean;
+  isMerge: boolean;
+  decorations: ReferenceDecoration[];
+  comparisonMode: ParentComparisonMode;
+  comparedParentOid: string | null;
+  changedFileCount: number;
+  totalAdditions: number;
+  totalDeletions: number;
+  files: ChangedFileSummary[];
+  statsTruncated: boolean;
+  truncationReason: string | null;
+}
+
+export type DiffLineKind = 'context' | 'added' | 'deleted';
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  oldLineNo: number | null;
+  newLineNo: number | null;
+  content: string;
+}
+
+export interface DiffHunk {
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: DiffLine[];
+}
+
+export interface FileDiff {
+  path: string;
+  oldPath: string | null;
+  status: FileChangeStatus;
+  isBinary: boolean;
+  additions: number;
+  deletions: number;
+  hunks: DiffHunk[];
+  truncated: boolean;
+  truncationReason: string | null;
+}
+
+export interface CommitDiff {
+  oid: string;
+  shortOid: string;
+  comparisonMode: ParentComparisonMode;
+  comparedParentOid: string | null;
+  totalChangedFiles: number;
+  totalAdditions: number;
+  totalDeletions: number;
+  files: FileDiff[];
+  isEmpty: boolean;
+  truncated: boolean;
+  truncationReason: string | null;
+}
+
+export interface CompareOptions {
+  commitLimit?: number;
+  maxDiffFiles?: number;
+}
+
+export interface ReferenceComparison {
+  baseRef: string;
+  targetRef: string;
+  baseOid: string;
+  targetOid: string;
+  mergeBaseOid: string | null;
+  aheadCount: number;
+  behindCount: number;
+  aheadCommits: CommitSummary[];
+  behindCommits: CommitSummary[];
+  aheadTruncated: boolean;
+  behindTruncated: boolean;
+  changedFileCount: number;
+  totalAdditions: number;
+  totalDeletions: number;
+  files: ChangedFileSummary[];
+  filesTruncated: boolean;
+  truncationReason: string | null;
+  isIdentical: boolean;
+}
+
+export interface AnalyticsOptions {
+  limit?: number;
+  includeRemoteBranches?: boolean;
+  includeTags?: boolean;
+  referenceFilter?: string | null;
+  includeLineStats?: boolean;
+  maxDiffCommits?: number;
+}
+
+export interface ActivityBucket {
+  period: string;
+  commitCount: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface ContributorStat {
+  identityKey: string;
+  displayName: string;
+  email: string | null;
+  commitCount: number;
+  sharePercent: number;
+  additions: number;
+  deletions: number;
+  firstCommitTimestamp: number;
+  lastCommitTimestamp: number;
+}
+
+export interface RepositoryOverview {
+  name: string;
+  path: string;
+  head: HeadState;
+  isBare: boolean;
+  isEmpty: boolean;
+  isShallow: boolean;
+  localBranchCount: number;
+  remoteBranchCount: number;
+  tagCount: number;
+  visibleCommitCount: number;
+  contributorCount: number;
+  historyTruncated: boolean;
+  isPartial: boolean;
+  latestCommitTimestamp: number | null;
+  earliestVisibleTimestamp: number | null;
+  activeDaysCount: number;
+}
+
+export interface ContributorAnalytics {
+  overview: RepositoryOverview;
+  totalCommitsAnalyzed: number;
+  historyTruncated: boolean;
+  isPartial: boolean;
+  lineStatsAvailable: boolean;
+  lineStatsCommitsAnalyzed: number;
+  lineStatsTruncated: boolean;
+  totalAdditions: number;
+  totalDeletions: number;
+  contributorCount: number;
+  contributors: ContributorStat[];
+  mostActiveContributors: ContributorStat[];
+  activityByDay: ActivityBucket[];
+  activityByMonth: ActivityBucket[];
+}
+
 export function isAppError(value: unknown): value is AppError {
   if (typeof value !== 'object' || value === null) {
     return false;

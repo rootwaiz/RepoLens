@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { FolderOpen, GitBranch, Plus, X } from 'lucide-react';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { ContributorAnalyticsView } from '../features/analytics/ContributorAnalyticsView';
+import { BranchComparisonView } from '../features/compare/BranchComparisonView';
+import { RepositoryOverviewView } from '../features/overview/RepositoryOverviewView';
 import { CommitDetailPanel } from '../features/repository/CommitDetailPanel';
 import { CommitWorkspaceView } from '../features/repository/CommitWorkspaceView';
 import { ReferencesSidebar } from '../features/repository/ReferencesSidebar';
@@ -11,14 +14,19 @@ import {
   type RecentRepositoryItem,
 } from '../features/repository/recentRepositories';
 import { WelcomeView } from '../features/repository/WelcomeView';
-import { WorkspaceHeader } from '../features/repository/WorkspaceHeader';
+import { WorkspaceHeader, type WorkspaceView } from '../features/repository/WorkspaceHeader';
 import { tauriRepoLensApi, type RepoLensApi } from '../services/tauriClient';
 import {
   normalizeAppError,
   type AppError,
+  type CommitDetail,
+  type CommitDiff,
   type CommitGraph,
   type CommitHistory,
+  type ContributorAnalytics,
   type HistoryOptions,
+  type ReferenceComparison,
+  type ReferencesSnapshot,
   type RepositorySummary,
 } from '../types/repository';
 import './App.css';
@@ -33,6 +41,18 @@ interface SessionTab {
   includeTags: boolean;
   selectedReference: string | null;
   selectedCommitOid: string | null;
+  activeView: WorkspaceView;
+  inspectorExpanded: boolean;
+  commitDetailCache: Record<string, CommitDetail>;
+  commitDiffCache: Record<string, CommitDiff>;
+  inspectionError: { oid: string; error: AppError } | null;
+  analytics: ContributorAnalytics | null;
+  analyticsStale: boolean;
+  analyticsError: AppError | null;
+  compareBaseRef: string;
+  compareTargetRef: string;
+  comparison: ReferenceComparison | null;
+  compareError: AppError | null;
 }
 
 interface WorkspaceState {
@@ -53,10 +73,37 @@ type WorkspaceAction =
       includeRemoteBranches: boolean;
       includeTags: boolean;
       selectedReference: string | null;
+      invalidateCaches: boolean;
     }
   | { type: 'SELECT_SESSION'; sessionId: string }
   | { type: 'SHOW_WELCOME' }
   | { type: 'SELECT_COMMIT'; sessionId: string; oid: string }
+  | { type: 'SET_ACTIVE_VIEW'; sessionId: string; view: WorkspaceView }
+  | { type: 'TOGGLE_INSPECTOR_EXPANDED'; sessionId: string }
+  | {
+      type: 'SET_COMMIT_INSPECTION';
+      sessionId: string;
+      oid: string;
+      detail: CommitDetail | null;
+      diff: CommitDiff | null;
+      error: AppError | null;
+    }
+  | {
+      type: 'SET_ANALYTICS';
+      sessionId: string;
+      analytics: ContributorAnalytics | null;
+      error: AppError | null;
+    }
+  | { type: 'CLEAR_ANALYTICS_ERROR'; sessionId: string }
+  | { type: 'SET_COMPARE_BASE_REF'; sessionId: string; refName: string }
+  | { type: 'SET_COMPARE_TARGET_REF'; sessionId: string; refName: string }
+  | { type: 'SWAP_COMPARE_REFS'; sessionId: string }
+  | {
+      type: 'SET_COMPARISON';
+      sessionId: string;
+      comparison: ReferenceComparison | null;
+      error: AppError | null;
+    }
   | { type: 'CLOSE_SESSION'; sessionId: string };
 
 const INITIAL_WORKSPACE_STATE: WorkspaceState = {
@@ -64,6 +111,24 @@ const INITIAL_WORKSPACE_STATE: WorkspaceState = {
   activeSessionId: null,
   showWelcome: true,
 };
+
+function pickDefaultCompareRefs(references: ReferencesSnapshot): {
+  baseRef: string;
+  targetRef: string;
+} {
+  const allRefs = [
+    ...references.localBranches,
+    ...references.remoteBranches,
+    ...references.tags,
+  ];
+  const baseRef =
+    references.head.kind === 'attached'
+      ? references.head.fullName
+      : (allRefs[0]?.fullName ?? '');
+  const targetRef =
+    allRefs.find((item) => item.fullName !== baseRef)?.fullName ?? baseRef;
+  return { baseRef, targetRef };
+}
 
 function mergeSummaryWithHistory(
   prev: RepositorySummary,
@@ -87,6 +152,14 @@ function mergeSummaryWithHistory(
   };
 }
 
+function mapSession(
+  sessions: SessionTab[],
+  sessionId: string,
+  updater: (tab: SessionTab) => SessionTab,
+): SessionTab[] {
+  return sessions.map((tab) => (tab.sessionId === sessionId ? updater(tab) : tab));
+}
+
 function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): WorkspaceState {
   switch (action.type) {
     case 'UPSERT_AND_ACTIVATE': {
@@ -103,10 +176,7 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
     case 'UPDATE_SESSION_DATA': {
       const isUnfiltered =
         action.selectedReference === null && action.includeRemoteBranches && action.includeTags;
-      const sessions = state.sessions.map((tab) => {
-        if (tab.sessionId !== action.sessionId) {
-          return tab;
-        }
+      const sessions = mapSession(state.sessions, action.sessionId, (tab) => {
         const stillHasSelected =
           tab.selectedCommitOid !== null &&
           action.history.commits.some((c) => c.oid === tab.selectedCommitOid);
@@ -127,6 +197,12 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
           selectedCommitOid: stillHasSelected
             ? tab.selectedCommitOid
             : (action.history.commits[0]?.oid ?? null),
+          commitDetailCache: action.invalidateCaches ? {} : tab.commitDetailCache,
+          commitDiffCache: action.invalidateCaches ? {} : tab.commitDiffCache,
+          inspectionError: action.invalidateCaches ? null : tab.inspectionError,
+          analyticsStale: action.invalidateCaches ? true : tab.analyticsStale,
+          analyticsError: action.invalidateCaches ? null : tab.analyticsError,
+          comparison: action.invalidateCaches ? null : tab.comparison,
         };
       });
       return { ...state, sessions };
@@ -145,9 +221,97 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
     case 'SELECT_COMMIT':
       return {
         ...state,
-        sessions: state.sessions.map((tab) =>
-          tab.sessionId === action.sessionId ? { ...tab, selectedCommitOid: action.oid } : tab,
-        ),
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          selectedCommitOid: action.oid,
+        })),
+      };
+    case 'SET_ACTIVE_VIEW':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          activeView: action.view,
+          inspectorExpanded: action.view === 'history' ? tab.inspectorExpanded : false,
+        })),
+      };
+    case 'TOGGLE_INSPECTOR_EXPANDED':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          inspectorExpanded: !tab.inspectorExpanded,
+        })),
+      };
+    case 'SET_COMMIT_INSPECTION':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          commitDetailCache: action.detail
+            ? { ...tab.commitDetailCache, [action.oid]: action.detail }
+            : tab.commitDetailCache,
+          commitDiffCache: action.diff
+            ? { ...tab.commitDiffCache, [action.oid]: action.diff }
+            : tab.commitDiffCache,
+          inspectionError: action.error ? { oid: action.oid, error: action.error } : null,
+        })),
+      };
+    case 'SET_ANALYTICS':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          analytics: action.analytics ?? tab.analytics,
+          analyticsStale: action.analytics ? false : tab.analyticsStale,
+          analyticsError: action.error,
+        })),
+      };
+    case 'CLEAR_ANALYTICS_ERROR':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          analyticsError: null,
+          analyticsStale: true,
+        })),
+      };
+    case 'SET_COMPARE_BASE_REF':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          compareBaseRef: action.refName,
+          compareError: null,
+        })),
+      };
+    case 'SET_COMPARE_TARGET_REF':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          compareTargetRef: action.refName,
+          compareError: null,
+        })),
+      };
+    case 'SWAP_COMPARE_REFS':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          compareBaseRef: tab.compareTargetRef,
+          compareTargetRef: tab.compareBaseRef,
+          compareError: null,
+        })),
+      };
+    case 'SET_COMPARISON':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          comparison: action.comparison ?? (action.error ? null : tab.comparison),
+          compareError: action.error,
+        })),
       };
     case 'CLOSE_SESSION': {
       const remaining = state.sessions.filter((s) => s.sessionId !== action.sessionId);
@@ -180,10 +344,16 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   );
   const [isOpening, setIsOpening] = useState(false);
   const [refreshingSessions, setRefreshingSessions] = useState<Set<string>>(() => new Set());
+  const [comparingSessions, setComparingSessions] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<AppError | null>(null);
 
   const openSeqRef = useRef(0);
   const reloadSeqMapRef = useRef<Map<string, number>>(new Map());
+  const inspectSeqMapRef = useRef<Map<string, number>>(new Map());
+  const inFlightInspectMapRef = useRef<Map<string, string>>(new Map());
+  const analyticsSeqMapRef = useRef<Map<string, number>>(new Map());
+  const inFlightAnalyticsSetRef = useRef<Set<string>>(new Set());
+  const compareSeqMapRef = useRef<Map<string, number>>(new Map());
   const sessionsRef = useRef<SessionTab[]>(workspace.sessions);
 
   useEffect(() => {
@@ -196,6 +366,201 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   );
 
   const isActiveRefreshing = activeSession !== null && refreshingSessions.has(activeSession.sessionId);
+
+  const loadCommitInspection = useCallback(
+    async (sessionId: string, oid: string) => {
+      if (inFlightInspectMapRef.current.get(sessionId) === oid) {
+        return;
+      }
+      const nextSeq = (inspectSeqMapRef.current.get(sessionId) ?? 0) + 1;
+      inspectSeqMapRef.current.set(sessionId, nextSeq);
+      inFlightInspectMapRef.current.set(sessionId, oid);
+
+      try {
+        const [detailRes, diffRes] = await Promise.allSettled([
+          api.getCommitDetail(sessionId, oid),
+          api.getCommitDiff(sessionId, oid),
+        ]);
+
+        if (inspectSeqMapRef.current.get(sessionId) !== nextSeq) {
+          return;
+        }
+
+        const detail = detailRes.status === 'fulfilled' ? detailRes.value : null;
+        const diff = diffRes.status === 'fulfilled' ? diffRes.value : null;
+        const failure =
+          diffRes.status === 'rejected'
+            ? normalizeAppError(diffRes.reason)
+            : detailRes.status === 'rejected'
+              ? normalizeAppError(detailRes.reason)
+              : null;
+
+        dispatch({
+          type: 'SET_COMMIT_INSPECTION',
+          sessionId,
+          oid,
+          detail,
+          diff,
+          error: failure,
+        });
+      } finally {
+        if (inspectSeqMapRef.current.get(sessionId) === nextSeq) {
+          inFlightInspectMapRef.current.delete(sessionId);
+        }
+      }
+    },
+    [api],
+  );
+
+  const loadAnalytics = useCallback(
+    async (sessionId: string, historyLimit: number) => {
+      if (inFlightAnalyticsSetRef.current.has(sessionId)) {
+        return;
+      }
+      const nextSeq = (analyticsSeqMapRef.current.get(sessionId) ?? 0) + 1;
+      analyticsSeqMapRef.current.set(sessionId, nextSeq);
+      inFlightAnalyticsSetRef.current.add(sessionId);
+
+      try {
+        const analytics = await api.getContributorAnalytics(sessionId, {
+          limit: historyLimit,
+          includeRemoteBranches: true,
+          includeTags: true,
+          includeLineStats: true,
+        });
+
+        if (analyticsSeqMapRef.current.get(sessionId) !== nextSeq) {
+          return;
+        }
+
+        dispatch({
+          type: 'SET_ANALYTICS',
+          sessionId,
+          analytics,
+          error: null,
+        });
+      } catch (err) {
+        if (analyticsSeqMapRef.current.get(sessionId) === nextSeq) {
+          dispatch({
+            type: 'SET_ANALYTICS',
+            sessionId,
+            analytics: null,
+            error: normalizeAppError(err),
+          });
+        }
+      } finally {
+        if (analyticsSeqMapRef.current.get(sessionId) === nextSeq) {
+          inFlightAnalyticsSetRef.current.delete(sessionId);
+        }
+      }
+    },
+    [api],
+  );
+
+  const handleCompareReferences = useCallback(
+    async (sessionId: string, baseRef: string, targetRef: string) => {
+      const trimmedBase = baseRef.trim();
+      const trimmedTarget = targetRef.trim();
+      if (!trimmedBase || !trimmedTarget) {
+        return;
+      }
+
+      const nextSeq = (compareSeqMapRef.current.get(sessionId) ?? 0) + 1;
+      compareSeqMapRef.current.set(sessionId, nextSeq);
+
+      setComparingSessions((prev) => {
+        const next = new Set(prev);
+        next.add(sessionId);
+        return next;
+      });
+
+      try {
+        const comparison = await api.compareReferences(sessionId, trimmedBase, trimmedTarget);
+        if (compareSeqMapRef.current.get(sessionId) !== nextSeq) {
+          return;
+        }
+        dispatch({
+          type: 'SET_COMPARISON',
+          sessionId,
+          comparison,
+          error: null,
+        });
+      } catch (err) {
+        if (compareSeqMapRef.current.get(sessionId) === nextSeq) {
+          dispatch({
+            type: 'SET_COMPARISON',
+            sessionId,
+            comparison: null,
+            error: normalizeAppError(err),
+          });
+        }
+      } finally {
+        if (compareSeqMapRef.current.get(sessionId) === nextSeq) {
+          setComparingSessions((prev) => {
+            if (!prev.has(sessionId)) {
+              return prev;
+            }
+            const next = new Set(prev);
+            next.delete(sessionId);
+            return next;
+          });
+        }
+      }
+    },
+    [api],
+  );
+
+  const activeSessionId = activeSession?.sessionId ?? null;
+  const activeSessionView = activeSession?.activeView ?? null;
+  const activeSelectedOid = activeSession?.selectedCommitOid ?? null;
+  const activeHasDetail =
+    activeSession !== null &&
+    activeSelectedOid !== null &&
+    Boolean(activeSession.commitDetailCache[activeSelectedOid]);
+  const activeHasDiff =
+    activeSession !== null &&
+    activeSelectedOid !== null &&
+    Boolean(activeSession.commitDiffCache[activeSelectedOid]);
+  const activeHasInspectionError =
+    activeSession !== null &&
+    activeSelectedOid !== null &&
+    activeSession.inspectionError?.oid === activeSelectedOid;
+
+  useEffect(() => {
+    if (
+      !activeSessionId ||
+      activeSessionView !== 'history' ||
+      !activeSelectedOid ||
+      (activeHasDetail && activeHasDiff) ||
+      activeHasInspectionError
+    ) {
+      return;
+    }
+    void loadCommitInspection(activeSessionId, activeSelectedOid);
+  }, [
+    activeSessionId,
+    activeSessionView,
+    activeSelectedOid,
+    activeHasDetail,
+    activeHasDiff,
+    activeHasInspectionError,
+    loadCommitInspection,
+  ]);
+
+  const activeNeedsAnalytics =
+    activeSession !== null &&
+    (activeSession.activeView === 'overview' || activeSession.activeView === 'analytics') &&
+    (activeSession.analytics === null || activeSession.analyticsStale) &&
+    activeSession.analyticsError === null;
+  const activeHistoryLimit = activeSession?.historyLimit ?? DEFAULT_LIMIT;
+  const isActiveAnalyticsLoading = activeNeedsAnalytics;
+
+  useEffect(() => {
+    if (!activeSessionId || !activeNeedsAnalytics) {
+      return;
+    }
+    void loadAnalytics(activeSessionId, activeHistoryLimit);
+  }, [activeSessionId, activeNeedsAnalytics, activeHistoryLimit, loadAnalytics]);
 
   const openPath = useCallback(
     async (rawPath: string) => {
@@ -243,6 +608,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         }
 
         const firstCommitOid = history.commits[0]?.oid ?? null;
+        const defaultRefs = pickDefaultCompareRefs(history.references);
         const nextTab: SessionTab = {
           sessionId: opened.sessionId,
           summary: opened.summary,
@@ -253,6 +619,18 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           includeTags: true,
           selectedReference: null,
           selectedCommitOid: firstCommitOid,
+          activeView: 'history',
+          inspectorExpanded: false,
+          commitDetailCache: {},
+          commitDiffCache: {},
+          inspectionError: null,
+          analytics: null,
+          analyticsStale: true,
+          analyticsError: null,
+          compareBaseRef: defaultRefs.baseRef,
+          compareTargetRef: defaultRefs.targetRef,
+          comparison: null,
+          compareError: null,
         };
 
         dispatch({ type: 'UPSERT_AND_ACTIVATE', tab: nextTab });
@@ -324,6 +702,9 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           return;
         }
 
+        const existingTab = sessionsRef.current.find((s) => s.sessionId === sessionId);
+        const limitChanged = existingTab ? existingTab.historyLimit !== nextLimit : false;
+
         dispatch({
           type: 'UPDATE_SESSION_DATA',
           sessionId,
@@ -334,6 +715,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           includeRemoteBranches,
           includeTags,
           selectedReference: referenceFilter,
+          invalidateCaches: refreshSummary || limitChanged,
         });
       } catch (err) {
         if (reloadSeqMapRef.current.get(sessionId) === nextSeq) {
@@ -358,6 +740,11 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   const handleCloseSession = useCallback(
     async (sessionId: string) => {
       reloadSeqMapRef.current.delete(sessionId);
+      inspectSeqMapRef.current.delete(sessionId);
+      inFlightInspectMapRef.current.delete(sessionId);
+      analyticsSeqMapRef.current.delete(sessionId);
+      inFlightAnalyticsSetRef.current.delete(sessionId);
+      compareSeqMapRef.current.delete(sessionId);
       try {
         await api.closeRepository(sessionId);
       } catch {
@@ -394,6 +781,30 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
       activeSession.history.commits.find((c) => c.oid === activeSession.selectedCommitOid) ?? null
     );
   }, [activeSession]);
+
+  const selectedCommitDetail =
+    activeSession && activeSession.selectedCommitOid
+      ? (activeSession.commitDetailCache[activeSession.selectedCommitOid] ?? null)
+      : null;
+
+  const selectedCommitDiff =
+    activeSession && activeSession.selectedCommitOid
+      ? (activeSession.commitDiffCache[activeSession.selectedCommitOid] ?? null)
+      : null;
+
+  const activeInspectionError =
+    activeSession &&
+    activeSession.selectedCommitOid &&
+    activeSession.inspectionError?.oid === activeSession.selectedCommitOid
+      ? activeSession.inspectionError.error
+      : null;
+
+  const isActiveInspecting =
+    activeSession !== null &&
+    activeSession.activeView === 'history' &&
+    activeSelectedOid !== null &&
+    !(activeHasDetail && activeHasDiff) &&
+    !activeHasInspectionError;
 
   const isFiltered =
     activeSession !== null &&
@@ -503,6 +914,14 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
             selectedReference={activeSession.selectedReference}
             historyLimit={activeSession.historyLimit}
             isRefreshing={isActiveRefreshing}
+            activeView={activeSession.activeView}
+            onSelectView={(view) =>
+              dispatch({
+                type: 'SET_ACTIVE_VIEW',
+                sessionId: activeSession.sessionId,
+                view,
+              })
+            }
             onChangeHistoryLimit={(nextLimit) =>
               void reloadSession(
                 activeSession.sessionId,
@@ -525,66 +944,170 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
             }
           />
 
-          <div className="workspace-body">
-            <ReferencesSidebar
-              key={`refs-${activeSession.sessionId}`}
-              references={activeSession.history.references}
-              selectedReference={activeSession.selectedReference}
-              onSelectReference={(refName) =>
-                void reloadSession(
-                  activeSession.sessionId,
-                  activeSession.historyLimit,
-                  activeSession.includeRemoteBranches,
-                  activeSession.includeTags,
-                  refName,
-                  false,
-                )
+          {activeSession.activeView === 'history' ? (
+            <div
+              className={
+                activeSession.inspectorExpanded
+                  ? 'workspace-body is-inspector-expanded'
+                  : 'workspace-body'
               }
-            />
+            >
+              <ReferencesSidebar
+                key={`refs-${activeSession.sessionId}`}
+                references={activeSession.history.references}
+                selectedReference={activeSession.selectedReference}
+                onSelectReference={(refName) =>
+                  void reloadSession(
+                    activeSession.sessionId,
+                    activeSession.historyLimit,
+                    activeSession.includeRemoteBranches,
+                    activeSession.includeTags,
+                    refName,
+                    false,
+                  )
+                }
+              />
 
-            <CommitWorkspaceView
-              key={`workspace-${activeSession.sessionId}`}
-              sessionKey={activeSession.sessionId}
-              history={activeSession.history}
-              graph={activeSession.graph}
-              selectedCommitOid={activeSession.selectedCommitOid}
-              includeRemoteBranches={activeSession.includeRemoteBranches}
-              includeTags={activeSession.includeTags}
-              onToggleRemoteBranches={(next) =>
-                void reloadSession(
-                  activeSession.sessionId,
-                  activeSession.historyLimit,
-                  next,
-                  activeSession.includeTags,
-                  activeSession.selectedReference,
-                  false,
-                )
-              }
-              onToggleTags={(next) =>
-                void reloadSession(
-                  activeSession.sessionId,
-                  activeSession.historyLimit,
-                  activeSession.includeRemoteBranches,
-                  next,
-                  activeSession.selectedReference,
-                  false,
-                )
-              }
-              onSelectCommit={(oid) =>
-                dispatch({ type: 'SELECT_COMMIT', sessionId: activeSession.sessionId, oid })
-              }
-            />
+              <CommitWorkspaceView
+                key={`workspace-${activeSession.sessionId}`}
+                sessionKey={activeSession.sessionId}
+                history={activeSession.history}
+                graph={activeSession.graph}
+                selectedCommitOid={activeSession.selectedCommitOid}
+                includeRemoteBranches={activeSession.includeRemoteBranches}
+                includeTags={activeSession.includeTags}
+                onToggleRemoteBranches={(next) =>
+                  void reloadSession(
+                    activeSession.sessionId,
+                    activeSession.historyLimit,
+                    next,
+                    activeSession.includeTags,
+                    activeSession.selectedReference,
+                    false,
+                  )
+                }
+                onToggleTags={(next) =>
+                  void reloadSession(
+                    activeSession.sessionId,
+                    activeSession.historyLimit,
+                    activeSession.includeRemoteBranches,
+                    next,
+                    activeSession.selectedReference,
+                    false,
+                  )
+                }
+                onSelectCommit={(oid) =>
+                  dispatch({ type: 'SELECT_COMMIT', sessionId: activeSession.sessionId, oid })
+                }
+              />
 
-            <CommitDetailPanel
-              commit={selectedCommit}
-              visibleCommitOids={visibleCommitOids}
-              missingParentIds={missingParentIds}
-              historyTruncated={activeSession.history.historyTruncated}
-              onSelectCommit={(oid) =>
-                dispatch({ type: 'SELECT_COMMIT', sessionId: activeSession.sessionId, oid })
-              }
-            />
-          </div>
+              <CommitDetailPanel
+                commit={selectedCommit}
+                visibleCommitOids={visibleCommitOids}
+                missingParentIds={missingParentIds}
+                historyTruncated={activeSession.history.historyTruncated}
+                onSelectCommit={(oid) =>
+                  dispatch({ type: 'SELECT_COMMIT', sessionId: activeSession.sessionId, oid })
+                }
+                commitDetail={selectedCommitDetail}
+                commitDiff={selectedCommitDiff}
+                isLoadingInspection={isActiveInspecting}
+                inspectionError={activeInspectionError}
+                isExpanded={activeSession.inspectorExpanded}
+                onToggleExpand={() =>
+                  dispatch({
+                    type: 'TOGGLE_INSPECTOR_EXPANDED',
+                    sessionId: activeSession.sessionId,
+                  })
+                }
+              />
+            </div>
+          ) : activeSession.activeView === 'overview' ? (
+            <div className="workspace-view-scroll scroller">
+              <RepositoryOverviewView
+                summary={activeSession.summary}
+                references={activeSession.history.references}
+                analytics={activeSession.analytics}
+                isLoading={isActiveAnalyticsLoading}
+                error={activeSession.analyticsError}
+                onRetry={() => {
+                  dispatch({
+                    type: 'CLEAR_ANALYTICS_ERROR',
+                    sessionId: activeSession.sessionId,
+                  });
+                }}
+                onNavigateView={(view) =>
+                  dispatch({
+                    type: 'SET_ACTIVE_VIEW',
+                    sessionId: activeSession.sessionId,
+                    view,
+                  })
+                }
+              />
+            </div>
+          ) : activeSession.activeView === 'compare' ? (
+            <div className="workspace-view-scroll scroller">
+              <BranchComparisonView
+                sessionId={activeSession.sessionId}
+                references={activeSession.history.references}
+                comparison={activeSession.comparison}
+                baseRef={activeSession.compareBaseRef}
+                targetRef={activeSession.compareTargetRef}
+                isComparing={comparingSessions.has(activeSession.sessionId)}
+                error={activeSession.compareError}
+                onChangeBaseRef={(refName) =>
+                  dispatch({
+                    type: 'SET_COMPARE_BASE_REF',
+                    sessionId: activeSession.sessionId,
+                    refName,
+                  })
+                }
+                onChangeTargetRef={(refName) =>
+                  dispatch({
+                    type: 'SET_COMPARE_TARGET_REF',
+                    sessionId: activeSession.sessionId,
+                    refName,
+                  })
+                }
+                onCompare={(baseRef, targetRef) =>
+                  void handleCompareReferences(activeSession.sessionId, baseRef, targetRef)
+                }
+                onSwapRefs={() =>
+                  dispatch({
+                    type: 'SWAP_COMPARE_REFS',
+                    sessionId: activeSession.sessionId,
+                  })
+                }
+                onSelectCommit={(oid) => {
+                  dispatch({
+                    type: 'SELECT_COMMIT',
+                    sessionId: activeSession.sessionId,
+                    oid,
+                  });
+                  dispatch({
+                    type: 'SET_ACTIVE_VIEW',
+                    sessionId: activeSession.sessionId,
+                    view: 'history',
+                  });
+                }}
+              />
+            </div>
+          ) : (
+            <div className="workspace-view-scroll scroller">
+              <ContributorAnalyticsView
+                analytics={activeSession.analytics}
+                isLoading={isActiveAnalyticsLoading}
+                error={activeSession.analyticsError}
+                historyLimit={activeSession.historyLimit}
+                onRetry={() => {
+                  dispatch({
+                    type: 'CLEAR_ANALYTICS_ERROR',
+                    sessionId: activeSession.sessionId,
+                  });
+                }}
+              />
+            </div>
+          )}
         </main>
       )}
     </div>

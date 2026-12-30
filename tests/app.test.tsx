@@ -3,9 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
 import type { RepoLensApi } from '../src/services/tauriClient';
 import type {
+  CommitDetail,
+  CommitDiff,
   CommitGraph,
   CommitHistory,
+  ContributorAnalytics,
   OpenedSessionDto,
+  ReferenceComparison,
   RepositorySummary,
 } from '../src/types/repository';
 
@@ -268,6 +272,163 @@ function createFixtureApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
     getReferences: vi.fn(async () => history.references),
     getCommitHistory: vi.fn(async () => history),
     getCommitGraph: vi.fn(async () => graph),
+    getCommitDetail: vi.fn(async (_sessionId: string, commitOid: string): Promise<CommitDetail> => {
+      const found = history.commits.find((c) => c.oid === commitOid) ?? history.commits[0]!;
+      return {
+        ...found,
+        comparisonMode: found.isRoot ? 'emptyTree' : found.isMerge ? 'firstParent' : 'parent',
+        comparedParentOid: found.parentOids[0] ?? null,
+        changedFileCount: 1,
+        totalAdditions: 4,
+        totalDeletions: 1,
+        files: [
+          {
+            path: 'src/lib.rs',
+            oldPath: null,
+            status: 'modified',
+            isBinary: false,
+            additions: 4,
+            deletions: 1,
+          },
+        ],
+        statsTruncated: false,
+        truncationReason: null,
+      };
+    }),
+    getCommitDiff: vi.fn(async (_sessionId: string, commitOid: string): Promise<CommitDiff> => {
+      const found = history.commits.find((c) => c.oid === commitOid) ?? history.commits[0]!;
+      return {
+        oid: found.oid,
+        shortOid: found.shortOid,
+        comparisonMode: found.isRoot ? 'emptyTree' : found.isMerge ? 'firstParent' : 'parent',
+        comparedParentOid: found.parentOids[0] ?? null,
+        totalChangedFiles: 1,
+        totalAdditions: 4,
+        totalDeletions: 1,
+        files: [
+          {
+            path: 'src/lib.rs',
+            oldPath: null,
+            status: 'modified',
+            isBinary: false,
+            additions: 4,
+            deletions: 1,
+            hunks: [
+              {
+                header: '@@ -1,2 +1,5 @@',
+                oldStart: 1,
+                oldLines: 2,
+                newStart: 1,
+                newLines: 5,
+                lines: [
+                  { kind: 'context', oldLineNo: 1, newLineNo: 1, content: 'pub fn init() {}' },
+                  { kind: 'deleted', oldLineNo: 2, newLineNo: null, content: '// old' },
+                  { kind: 'added', oldLineNo: null, newLineNo: 2, content: '// new' },
+                ],
+              },
+            ],
+            truncated: false,
+            truncationReason: null,
+          },
+        ],
+        isEmpty: false,
+        truncated: false,
+        truncationReason: null,
+      };
+    }),
+    compareReferences: vi.fn(
+      async (_sessionId: string, baseRef: string, targetRef: string): Promise<ReferenceComparison> => ({
+        baseRef,
+        targetRef,
+        baseOid: history.commits[0]?.oid ?? '',
+        targetOid: history.commits[2]?.oid ?? '',
+        mergeBaseOid: history.commits[2]?.oid ?? null,
+        aheadCount: 0,
+        behindCount: 2,
+        aheadCommits: [],
+        behindCommits: history.commits.slice(0, 2),
+        aheadTruncated: false,
+        behindTruncated: false,
+        changedFileCount: 1,
+        totalAdditions: 10,
+        totalDeletions: 2,
+        files: [
+          {
+            path: 'README.md',
+            oldPath: null,
+            status: 'modified',
+            isBinary: false,
+            additions: 10,
+            deletions: 2,
+          },
+        ],
+        filesTruncated: false,
+        truncationReason: null,
+        isIdentical: false,
+      }),
+    ),
+    getContributorAnalytics: vi.fn(
+      async (): Promise<ContributorAnalytics> => ({
+        overview: {
+          name: summary.name,
+          path: summary.path,
+          head: summary.head,
+          isBare: summary.isBare,
+          isEmpty: summary.isEmpty,
+          isShallow: summary.isShallow,
+          localBranchCount: summary.localBranchCount,
+          remoteBranchCount: summary.remoteBranchCount,
+          tagCount: summary.tagCount,
+          visibleCommitCount: summary.visibleCommitCount,
+          contributorCount: 2,
+          historyTruncated: summary.historyTruncated,
+          isPartial: summary.historyTruncated,
+          latestCommitTimestamp: 1_700_000_200,
+          earliestVisibleTimestamp: 1_700_000_000,
+          activeDaysCount: 1,
+        },
+        totalCommitsAnalyzed: summary.visibleCommitCount,
+        historyTruncated: summary.historyTruncated,
+        isPartial: summary.historyTruncated,
+        lineStatsAvailable: true,
+        lineStatsCommitsAnalyzed: summary.visibleCommitCount,
+        lineStatsTruncated: false,
+        totalAdditions: 12,
+        totalDeletions: 3,
+        contributorCount: 2,
+        contributors: [
+          {
+            identityKey: 'waiz@example.com',
+            displayName: 'Waiz',
+            email: 'waiz@example.com',
+            commitCount: 2,
+            sharePercent: 66.7,
+            additions: 8,
+            deletions: 2,
+            firstCommitTimestamp: 1_700_000_000,
+            lastCommitTimestamp: 1_700_000_200,
+          },
+          {
+            identityKey: 'alice@example.com',
+            displayName: 'Alice',
+            email: 'alice@example.com',
+            commitCount: 1,
+            sharePercent: 33.3,
+            additions: 4,
+            deletions: 1,
+            firstCommitTimestamp: 1_700_000_100,
+            lastCommitTimestamp: 1_700_000_100,
+          },
+        ],
+        mostActiveContributors: [],
+        activityByDay: [
+          { period: '2023-11-14', commitCount: 3, additions: 12, deletions: 3 },
+        ],
+        activityByMonth: [
+          { period: '2023-11', commitCount: 3, additions: 12, deletions: 3 },
+        ],
+      }),
+    ),
     ...overrides,
   };
 }
@@ -660,5 +821,54 @@ describe('RepoLens Phase 1 UI', () => {
       expect(api.closeRepository).toHaveBeenCalledWith('session-1');
       expect(screen.getByRole('heading', { name: 'RepoB' })).toBeInTheDocument();
     });
+  });
+
+  it('navigates cleanly between History, Overview, Compare, and Analytics views and loads Phase 3 data', async () => {
+    const api = createFixtureApi();
+    render(<App api={api} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+    await screen.findByRole('heading', { name: 'RepoLens' });
+
+    // Commit detail & diff load for initially selected commit
+    await waitFor(() => {
+      expect(api.getCommitDetail).toHaveBeenCalledWith(
+        'session-1',
+        '1111111111111111111111111111111111111111',
+      );
+      expect(api.getCommitDiff).toHaveBeenCalledWith(
+        'session-1',
+        '1111111111111111111111111111111111111111',
+      );
+    });
+    expect(screen.getByText(/Comparing merge commit against first parent/i)).toBeInTheDocument();
+
+    const viewTabs = screen.getByRole('tablist', { name: 'Repository views' });
+
+    // Switch to Overview -> fetches analytics once
+    fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Overview' }));
+    expect(await screen.findByRole('region', { name: 'Repository overview' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.getContributorAnalytics).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch to Analytics -> reuses cached analytics
+    fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Analytics' }));
+    expect(await screen.findByRole('region', { name: 'Contributor analytics' })).toBeInTheDocument();
+    expect(screen.getByText('waiz@example.com')).toBeInTheDocument();
+
+    // Switch to Compare and run compare_references
+    fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Compare' }));
+    expect(await screen.findByRole('region', { name: 'Branch comparison' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Compare$/i }));
+
+    await waitFor(() => {
+      expect(api.compareReferences).toHaveBeenCalledWith(
+        'session-1',
+        'refs/heads/main',
+        'refs/heads/feature/graph',
+      );
+    });
+    expect(await screen.findByText('Behind Commits (2)')).toBeInTheDocument();
   });
 });

@@ -1,0 +1,95 @@
+use repolens_core::{
+    compute_commit_diff, compute_contributor_analytics, inspect_commit_detail, open_repository_at,
+    AnalyticsOptions, CommitDetail, CommitDiff, CompareOptions, ContributorAnalytics, CoreError,
+    DiffOptions, ErrorCode, OpenedRepository, ReferenceComparison,
+};
+use tauri::State;
+use uuid::Uuid;
+
+use crate::error::AppError;
+use crate::state::AppState;
+
+fn parse_session_uuid(raw: &str) -> Result<Uuid, AppError> {
+    Uuid::parse_str(raw.trim()).map_err(|_| {
+        AppError::new(
+            ErrorCode::InvalidRepository,
+            "Invalid repository session identifier.",
+        )
+    })
+}
+
+async fn with_open_repository<T, F>(
+    session_id: String,
+    state: State<'_, AppState>,
+    task: F,
+) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce(&OpenedRepository) -> Result<T, CoreError> + Send + 'static,
+{
+    let uuid = parse_session_uuid(&session_id)?;
+    let canonical_path = state.sessions.resolve_path(uuid)?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
+        task(&opened).map_err(AppError::from)
+    })
+    .await
+    .map_err(|_| AppError::internal("Background repository task terminated unexpectedly."))?
+}
+
+/// Inspects full commit metadata and bounded changed-file statistics for a commit OID or prefix.
+#[tauri::command]
+pub async fn get_commit_detail(
+    session_id: String,
+    commit_oid: String,
+    options: Option<DiffOptions>,
+    state: State<'_, AppState>,
+) -> Result<CommitDetail, AppError> {
+    with_open_repository(session_id, state, move |opened| {
+        inspect_commit_detail(&opened.repo, &commit_oid, options.as_ref())
+    })
+    .await
+}
+
+/// Computes a bounded unified diff for a commit OID or prefix relative to its baseline tree.
+#[tauri::command]
+pub async fn get_commit_diff(
+    session_id: String,
+    commit_oid: String,
+    options: Option<DiffOptions>,
+    state: State<'_, AppState>,
+) -> Result<CommitDiff, AppError> {
+    with_open_repository(session_id, state, move |opened| {
+        compute_commit_diff(&opened.repo, &commit_oid, options.as_ref())
+    })
+    .await
+}
+
+/// Compares a base reference against a target reference, returning ahead/behind commits and file changes.
+#[tauri::command]
+pub async fn compare_references(
+    session_id: String,
+    base_ref: String,
+    target_ref: String,
+    options: Option<CompareOptions>,
+    state: State<'_, AppState>,
+) -> Result<ReferenceComparison, AppError> {
+    with_open_repository(session_id, state, move |opened| {
+        repolens_core::compare_references(&opened.repo, &base_ref, &target_ref, options.as_ref())
+    })
+    .await
+}
+
+/// Computes repository overview metrics, contributor statistics, and UTC activity timelines.
+#[tauri::command]
+pub async fn get_contributor_analytics(
+    session_id: String,
+    options: Option<AnalyticsOptions>,
+    state: State<'_, AppState>,
+) -> Result<ContributorAnalytics, AppError> {
+    with_open_repository(session_id, state, move |opened| {
+        compute_contributor_analytics(opened, options.as_ref())
+    })
+    .await
+}

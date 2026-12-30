@@ -3,12 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
 import type { RepoLensApi } from '../src/services/tauriClient';
 import type {
+  CommitDetail,
+  CommitDiff,
   CommitGraph,
   CommitHistory,
   CommitSummary,
+  ContributorAnalytics,
   GraphEdge,
   GraphNode,
   OpenedSessionDto,
+  ReferenceComparison,
   RepositorySummary,
 } from '../src/types/repository';
 
@@ -318,6 +322,93 @@ function createApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
     getReferences: vi.fn(async () => history.references),
     getCommitHistory: vi.fn(async () => history),
     getCommitGraph: vi.fn(async () => graph),
+    getCommitDetail: vi.fn(async (_sessionId: string, commitOid: string): Promise<CommitDetail> => {
+      const found = history.commits.find((c) => c.oid === commitOid) ?? history.commits[0]!;
+      return {
+        ...found,
+        comparisonMode: found.isRoot ? 'emptyTree' : found.isMerge ? 'firstParent' : 'parent',
+        comparedParentOid: found.parentOids[0] ?? null,
+        changedFileCount: 0,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        files: [],
+        statsTruncated: false,
+        truncationReason: null,
+      };
+    }),
+    getCommitDiff: vi.fn(async (_sessionId: string, commitOid: string): Promise<CommitDiff> => {
+      const found = history.commits.find((c) => c.oid === commitOid) ?? history.commits[0]!;
+      return {
+        oid: found.oid,
+        shortOid: found.shortOid,
+        comparisonMode: found.isRoot ? 'emptyTree' : found.isMerge ? 'firstParent' : 'parent',
+        comparedParentOid: found.parentOids[0] ?? null,
+        totalChangedFiles: 0,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        files: [],
+        isEmpty: true,
+        truncated: false,
+        truncationReason: null,
+      };
+    }),
+    compareReferences: vi.fn(
+      async (_sessionId: string, baseRef: string, targetRef: string): Promise<ReferenceComparison> => ({
+        baseRef,
+        targetRef,
+        baseOid: history.commits[0]?.oid ?? '',
+        targetOid: history.commits[0]?.oid ?? '',
+        mergeBaseOid: history.commits[0]?.oid ?? null,
+        aheadCount: 0,
+        behindCount: 0,
+        aheadCommits: [],
+        behindCommits: [],
+        aheadTruncated: false,
+        behindTruncated: false,
+        changedFileCount: 0,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        files: [],
+        filesTruncated: false,
+        truncationReason: null,
+        isIdentical: true,
+      }),
+    ),
+    getContributorAnalytics: vi.fn(
+      async (): Promise<ContributorAnalytics> => ({
+        overview: {
+          name: summary.name,
+          path: summary.path,
+          head: summary.head,
+          isBare: summary.isBare,
+          isEmpty: summary.isEmpty,
+          isShallow: summary.isShallow,
+          localBranchCount: summary.localBranchCount,
+          remoteBranchCount: summary.remoteBranchCount,
+          tagCount: summary.tagCount,
+          visibleCommitCount: summary.visibleCommitCount,
+          contributorCount: 1,
+          historyTruncated: summary.historyTruncated,
+          isPartial: summary.historyTruncated,
+          latestCommitTimestamp: 1_700_000_400,
+          earliestVisibleTimestamp: 1_700_000_100,
+          activeDaysCount: 1,
+        },
+        totalCommitsAnalyzed: summary.visibleCommitCount,
+        historyTruncated: summary.historyTruncated,
+        isPartial: summary.historyTruncated,
+        lineStatsAvailable: false,
+        lineStatsCommitsAnalyzed: 0,
+        lineStatsTruncated: false,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        contributorCount: 1,
+        contributors: [],
+        mostActiveContributors: [],
+        activityByDay: [],
+        activityByMonth: [],
+      }),
+    ),
     ...overrides,
   };
 }
@@ -357,6 +448,12 @@ describe('RepoLens Phase 2 Graph UI', () => {
     fireEvent.click(within(inspector).getByRole('button', { name: /#1 111111111111/i }));
     const rootOption = within(listbox).getByRole('option', { name: /Initial root commit/i });
     expect(rootOption).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => {
+      expect(api.getCommitDiff).toHaveBeenCalledWith(
+        's1',
+        '1111111111111111111111111111111111111111',
+      );
+    });
   });
 
   it('supports zoom controls, reset, fit, wheel zoom, pointer pan, and graph keyboard navigation', async () => {
@@ -424,6 +521,12 @@ describe('RepoLens Phase 2 Graph UI', () => {
 
     fireEvent.keyDown(listbox, { key: '0' });
     expect(screen.getByLabelText('Graph zoom level')).toHaveTextContent('100%');
+    await waitFor(() => {
+      expect(api.getCommitDiff).toHaveBeenCalledWith(
+        's1',
+        '4444444444444444444444444444444444444444',
+      );
+    });
   });
 
   it('highlights search matches in graph, supports match navigation, and switches view modes cleanly', async () => {

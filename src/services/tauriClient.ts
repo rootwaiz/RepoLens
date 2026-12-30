@@ -2,10 +2,17 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 
 import type {
+  AnalyticsOptions,
+  CommitDetail,
+  CommitDiff,
   CommitGraph,
   CommitHistory,
+  CompareOptions,
+  ContributorAnalytics,
+  DiffOptions,
   HistoryOptions,
   OpenedSessionDto,
+  ReferenceComparison,
   ReferencesSnapshot,
   RepositorySummary,
 } from '../types/repository';
@@ -18,6 +25,26 @@ export interface RepoLensApi {
   getReferences: (sessionId: string) => Promise<ReferencesSnapshot>;
   getCommitHistory: (sessionId: string, options?: HistoryOptions) => Promise<CommitHistory>;
   getCommitGraph: (sessionId: string, options?: HistoryOptions) => Promise<CommitGraph>;
+  getCommitDetail: (
+    sessionId: string,
+    commitOid: string,
+    options?: DiffOptions,
+  ) => Promise<CommitDetail>;
+  getCommitDiff: (
+    sessionId: string,
+    commitOid: string,
+    options?: DiffOptions,
+  ) => Promise<CommitDiff>;
+  compareReferences: (
+    sessionId: string,
+    baseRef: string,
+    targetRef: string,
+    options?: CompareOptions,
+  ) => Promise<ReferenceComparison>;
+  getContributorAnalytics: (
+    sessionId: string,
+    options?: AnalyticsOptions,
+  ) => Promise<ContributorAnalytics>;
 }
 
 function assertTauriRuntime(): void {
@@ -79,6 +106,58 @@ export const tauriRepoLensApi: RepoLensApi = {
   async getCommitGraph(sessionId: string, options?: HistoryOptions): Promise<CommitGraph> {
     assertTauriRuntime();
     return invoke<CommitGraph>('get_commit_graph', {
+      sessionId,
+      options: options ?? null,
+    });
+  },
+
+  async getCommitDetail(
+    sessionId: string,
+    commitOid: string,
+    options?: DiffOptions,
+  ): Promise<CommitDetail> {
+    assertTauriRuntime();
+    return invoke<CommitDetail>('get_commit_detail', {
+      sessionId,
+      commitOid,
+      options: options ?? null,
+    });
+  },
+
+  async getCommitDiff(
+    sessionId: string,
+    commitOid: string,
+    options?: DiffOptions,
+  ): Promise<CommitDiff> {
+    assertTauriRuntime();
+    return invoke<CommitDiff>('get_commit_diff', {
+      sessionId,
+      commitOid,
+      options: options ?? null,
+    });
+  },
+
+  async compareReferences(
+    sessionId: string,
+    baseRef: string,
+    targetRef: string,
+    options?: CompareOptions,
+  ): Promise<ReferenceComparison> {
+    assertTauriRuntime();
+    return invoke<ReferenceComparison>('compare_references', {
+      sessionId,
+      baseRef,
+      targetRef,
+      options: options ?? null,
+    });
+  },
+
+  async getContributorAnalytics(
+    sessionId: string,
+    options?: AnalyticsOptions,
+  ): Promise<ContributorAnalytics> {
+    assertTauriRuntime();
+    return invoke<ContributorAnalytics>('get_contributor_analytics', {
       sessionId,
       options: options ?? null,
     });

@@ -198,7 +198,7 @@ pub fn summarize_repository(
     })
 }
 
-fn resolve_history_limit(requested: Option<usize>) -> Result<usize, CoreError> {
+pub(crate) fn resolve_history_limit(requested: Option<usize>) -> Result<usize, CoreError> {
     let limit = requested.unwrap_or(DEFAULT_HISTORY_LIMIT);
     if limit == 0 {
         return Err(CoreError::UnsupportedRepositoryState(
@@ -213,7 +213,7 @@ fn resolve_history_limit(requested: Option<usize>) -> Result<usize, CoreError> {
     Ok(limit)
 }
 
-fn build_commit_summary(
+pub(crate) fn build_commit_summary(
     _repo: &Repository,
     commit: &Commit<'_>,
     decorations: Vec<crate::models::ReferenceDecoration>,

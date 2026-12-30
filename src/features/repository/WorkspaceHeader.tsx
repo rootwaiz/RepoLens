@@ -1,7 +1,23 @@
-import { useId } from 'react';
-import { RefreshCw, AlertTriangle } from 'lucide-react';
+import { useId, useRef, type KeyboardEvent } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  GitCompare,
+  History,
+  LayoutDashboard,
+  RefreshCw,
+} from 'lucide-react';
 import { HeadBadge } from '../../components/StatusBadge';
 import type { RepositorySummary } from '../../types/repository';
+
+export type WorkspaceView = 'overview' | 'history' | 'compare' | 'analytics';
+
+const WORKSPACE_VIEWS: ReadonlyArray<{ id: WorkspaceView; label: string }> = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'history', label: 'History' },
+  { id: 'compare', label: 'Compare' },
+  { id: 'analytics', label: 'Analytics' },
+];
 
 interface WorkspaceHeaderProps {
   summary: RepositorySummary;
@@ -11,6 +27,8 @@ interface WorkspaceHeaderProps {
   selectedReference: string | null;
   historyLimit: number;
   isRefreshing: boolean;
+  activeView?: WorkspaceView;
+  onSelectView?: (view: WorkspaceView) => void;
   onChangeHistoryLimit: (limit: number) => void;
   onRefresh: () => void;
 }
@@ -25,10 +43,42 @@ export function WorkspaceHeader({
   selectedReference,
   historyLimit,
   isRefreshing,
+  activeView = 'history',
+  onSelectView,
   onChangeHistoryLimit,
   onRefresh,
 }: WorkspaceHeaderProps) {
   const limitSelectId = useId();
+  const navTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  function handleViewKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!onSelectView) {
+      return;
+    }
+    const currentIndex = WORKSPACE_VIEWS.findIndex((item) => item.id === activeView);
+    let nextIndex: number | null = null;
+
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % WORKSPACE_VIEWS.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + WORKSPACE_VIEWS.length) % WORKSPACE_VIEWS.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = WORKSPACE_VIEWS.length - 1;
+    }
+
+    if (nextIndex === null) {
+      return;
+    }
+
+    event.preventDefault();
+    const target = WORKSPACE_VIEWS[nextIndex];
+    if (target) {
+      onSelectView(target.id);
+      navTabRefs.current[nextIndex]?.focus();
+    }
+  }
 
   return (
     <header className="workspace-header">
@@ -54,6 +104,46 @@ export function WorkspaceHeader({
           {summary.path}
         </span>
       </div>
+
+      {onSelectView ? (
+        <nav className="workspace-nav" aria-label="Workspace views">
+          <div
+            className="view-mode-tablist"
+            role="tablist"
+            aria-label="Repository views"
+            onKeyDown={handleViewKeyDown}
+          >
+            {WORKSPACE_VIEWS.map((view, idx) => {
+              const isSelected = activeView === view.id;
+              return (
+                <button
+                  key={view.id}
+                  ref={(el) => {
+                    navTabRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  className="view-mode-tab"
+                  aria-selected={isSelected}
+                  tabIndex={isSelected ? 0 : -1}
+                  onClick={() => onSelectView(view.id)}
+                >
+                  {view.id === 'overview' ? (
+                    <LayoutDashboard size={13} aria-hidden="true" />
+                  ) : view.id === 'history' ? (
+                    <History size={13} aria-hidden="true" />
+                  ) : view.id === 'compare' ? (
+                    <GitCompare size={13} aria-hidden="true" />
+                  ) : (
+                    <BarChart3 size={13} aria-hidden="true" />
+                  )}
+                  <span>{view.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      ) : null}
 
       <div className="workspace-controls">
         <div className="metric-strip" aria-label="Repository metrics">
