@@ -1,0 +1,140 @@
+:root {
+  color-scheme: dark;
+
+  /* Neutral charcoal surfaces */
+  --bg-app: #101216;
+  --bg-surface: #161920;
+  --bg-elevated: #1d212b;
+  --bg-hover: #252a36;
+  --bg-selected: rgba(139, 108, 246, 0.16);
+
+  /* Accessible borders (3:1+ UI boundaries against surfaces where interactive) */
+  --border-subtle: #2a2f3c;
+  --border-strong: #4e566d;
+  --border-accent: #8b6cf6;
+
+  /* Text hierarchy (>4.5:1 on surfaces) */
+  --text-primary: #eef0f6;
+  --text-secondary: #adb4c4;
+  --text-muted: #8b93a7;
+
+  /* Subtle purple accent */
+  --accent: #8b6cf6;
+  --accent-strong: #a78bfa;
+  --accent-muted: rgba(139, 108, 246, 0.14);
+  --accent-text: #d9ceff;
+
+  /* Semantic ref & state tokens */
+  --branch-local-bg: rgba(52, 211, 153, 0.12);
+  --branch-local-border: rgba(52, 211, 153, 0.42);
+  --branch-local-text: #6ee7b7;
+
+  --branch-remote-bg: rgba(96, 165, 250, 0.12);
+  --branch-remote-border: rgba(96, 165, 250, 0.42);
+  --branch-remote-text: #93c5fd;
+
+  --tag-bg: rgba(251, 191, 36, 0.12);
+  --tag-border: rgba(251, 191, 36, 0.42);
+  --tag-text: #fcd34d;
+
+  --warn-bg: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(245, 158, 11, 0.45);
+  --warn-text: #fcd34d;
+
+  --error-bg: rgba(239, 68, 68, 0.13);
+  --error-border: rgba(239, 68, 68, 0.5);
+  --error-text: #fca5a5;
+
+  /* Typography */
+  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+
+  /* Scrollbars */
+  --scrollbar-thumb: #4b5264;
+  --scrollbar-track: #14171d;
+
+  /* Spacing & radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+}
+
+@media (forced-colors: active) {
+  :root {
+    --bg-app: Canvas;
+    --bg-surface: Canvas;
+    --bg-elevated: Canvas;
+    --bg-hover: Highlight;
+    --bg-selected: Highlight;
+    --border-subtle: CanvasText;
+    --border-strong: CanvasText;
+    --border-accent: Highlight;
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --text-muted: GrayText;
+    --accent: Highlight;
+    --accent-strong: Highlight;
+    --accent-text: HighlightText;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+:where(a, button, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.scroller {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroller {
+    scrollbar-width: auto;
+  }
+
+  .scroller::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+  }
+
+  .scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}

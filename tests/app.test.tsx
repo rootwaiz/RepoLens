@@ -1,0 +1,493 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../src/app/App';
+import type { RepoLensApi } from '../src/services/tauriClient';
+import type { CommitHistory, OpenedSessionDto, RepositorySummary } from '../src/types/repository';
+
+function createFixtureApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
+  const summary: RepositorySummary = {
+    name: 'RepoLens',
+    path: 'C:\\projects\\RepoLens',
+    isBare: false,
+    isEmpty: false,
+    isShallow: false,
+    head: {
+      kind: 'attached',
+      fullName: 'refs/heads/main',
+      shorthand: 'main',
+      oid: '1111111111111111111111111111111111111111',
+    },
+    localBranchCount: 2,
+    remoteBranchCount: 1,
+    tagCount: 1,
+    visibleCommitCount: 3,
+    historyTruncated: false,
+    historyLimit: 2000,
+  };
+
+  const history: CommitHistory = {
+    commits: [
+      {
+        oid: '1111111111111111111111111111111111111111',
+        shortOid: '1111111',
+        summary: 'Merge feature/graph into main',
+        message: 'Merge feature/graph into main\n\nIncludes lane layout.',
+        authorName: 'Waiz',
+        authorEmail: 'waiz@example.com',
+        authorTimestamp: 1_700_000_200,
+        authorOffsetMinutes: 0,
+        committerName: 'Waiz',
+        committerEmail: 'waiz@example.com',
+        committerTimestamp: 1_700_000_200,
+        committerOffsetMinutes: 0,
+        parentOids: [
+          '2222222222222222222222222222222222222222',
+          '3333333333333333333333333333333333333333',
+        ],
+        isRoot: false,
+        isMerge: true,
+        decorations: [
+          {
+            fullName: 'refs/heads/main',
+            name: 'main',
+            kind: 'localBranch',
+            isHead: true,
+          },
+          {
+            fullName: 'refs/tags/v0.1.0',
+            name: 'v0.1.0',
+            kind: 'tag',
+            isHead: false,
+          },
+        ],
+      },
+      {
+        oid: '2222222222222222222222222222222222222222',
+        shortOid: '2222222',
+        summary: 'Add core commit traversal',
+        message: 'Add core commit traversal',
+        authorName: 'Alice',
+        authorEmail: 'alice@example.com',
+        authorTimestamp: 1_700_000_100,
+        authorOffsetMinutes: 60,
+        committerName: 'Alice',
+        committerEmail: 'alice@example.com',
+        committerTimestamp: 1_700_000_100,
+        committerOffsetMinutes: 60,
+        parentOids: ['3333333333333333333333333333333333333333'],
+        isRoot: false,
+        isMerge: false,
+        decorations: [],
+      },
+      {
+        oid: '3333333333333333333333333333333333333333',
+        shortOid: '3333333',
+        summary: 'Initial repository scaffold',
+        message: 'Initial repository scaffold',
+        authorName: 'Waiz',
+        authorEmail: 'waiz@example.com',
+        authorTimestamp: 1_700_000_000,
+        authorOffsetMinutes: 0,
+        committerName: 'Waiz',
+        committerEmail: 'waiz@example.com',
+        committerTimestamp: 1_700_000_000,
+        committerOffsetMinutes: 0,
+        parentOids: [],
+        isRoot: true,
+        isMerge: false,
+        decorations: [
+          {
+            fullName: 'refs/heads/feature/graph',
+            name: 'feature/graph',
+            kind: 'localBranch',
+            isHead: false,
+          },
+        ],
+      },
+    ],
+    visibleCommitCount: 3,
+    historyTruncated: false,
+    historyLimit: 2000,
+    missingParentIds: [],
+    isEmpty: false,
+    references: {
+      head: summary.head,
+      localBranches: [
+        {
+          fullName: 'refs/heads/main',
+          name: 'main',
+          kind: 'localBranch',
+          targetOid: '1111111111111111111111111111111111111111',
+          isHead: true,
+          isAnnotatedTag: false,
+          tagMessage: null,
+        },
+        {
+          fullName: 'refs/heads/feature/graph',
+          name: 'feature/graph',
+          kind: 'localBranch',
+          targetOid: '3333333333333333333333333333333333333333',
+          isHead: false,
+          isAnnotatedTag: false,
+          tagMessage: null,
+        },
+      ],
+      remoteBranches: [
+        {
+          fullName: 'refs/remotes/origin/main',
+          name: 'origin/main',
+          kind: 'remoteBranch',
+          targetOid: '1111111111111111111111111111111111111111',
+          isHead: false,
+          isAnnotatedTag: false,
+          tagMessage: null,
+        },
+      ],
+      tags: [
+        {
+          fullName: 'refs/tags/v0.1.0',
+          name: 'v0.1.0',
+          kind: 'tag',
+          targetOid: '1111111111111111111111111111111111111111',
+          isHead: false,
+          isAnnotatedTag: true,
+          tagMessage: 'v0.1.0 release',
+        },
+      ],
+    },
+  };
+
+  return {
+    pickRepositoryDirectory: vi.fn(async () => 'C:\\projects\\RepoLens'),
+    openRepository: vi.fn(async () => ({
+      sessionId: 'session-1',
+      summary,
+    })),
+    closeRepository: vi.fn(async () => undefined),
+    getRepositorySummary: vi.fn(async () => summary),
+    getReferences: vi.fn(async () => history.references),
+    getCommitHistory: vi.fn(async () => history),
+    ...overrides,
+  };
+}
+
+describe('RepoLens Phase 1 UI', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('renders the welcome screen with empty recent repositories state', () => {
+    const api = createFixtureApi();
+    render(<App api={api} />);
+
+    expect(screen.getByRole('heading', { name: 'RepoLens' })).toBeInTheDocument();
+    expect(screen.getByText(/See the history behind your code\./i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Open Local Repository/i })).toBeInTheDocument();
+    expect(screen.getByText(/No repositories opened yet/i)).toBeInTheDocument();
+  });
+
+  it('displays structured error banner when opening an invalid repository path', async () => {
+    const api = createFixtureApi({
+      openRepository: vi.fn(async () => {
+        throw {
+          code: 'InvalidRepository',
+          message: 'No Git repository was found at or above the selected directory.',
+        };
+      }),
+    });
+
+    render(<App api={api} />);
+    const input = screen.getByLabelText(/Or enter a repository path/i);
+    fireEvent.change(input, { target: { value: 'C:\\not-a-repo' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Path' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('InvalidRepository');
+    expect(alert).toHaveTextContent('No Git repository was found');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss error' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('closes newly registered session if initial getCommitHistory fails', async () => {
+    const api = createFixtureApi({
+      getCommitHistory: vi.fn(async () => {
+        throw {
+          code: 'InternalError',
+          message: 'Simulated history failure',
+        };
+      }),
+    });
+
+    render(<App api={api} />);
+    fireEvent.change(screen.getByLabelText(/Or enter a repository path/i), {
+      target: { value: 'C:\\projects\\RepoLens' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Path' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Simulated history failure');
+    expect(api.closeRepository).toHaveBeenCalledWith('session-1');
+  });
+
+  it('opens a repository via directory picker, renders commits/refs, and supports search & selection', async () => {
+    const api = createFixtureApi();
+    render(<App api={api} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'RepoLens' })).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('HEAD: main')).toBeInTheDocument();
+    expect(screen.getByText('Local Branches (2)')).toBeInTheDocument();
+    expect(screen.getByText('Remote Branches (1)')).toBeInTheDocument();
+    expect(screen.getByText('Tags (1)')).toBeInTheDocument();
+
+    // First commit auto-selected in detail inspector with UTC offset timestamp
+    expect(screen.getByText('1111111111111111111111111111111111111111')).toBeInTheDocument();
+    expect(screen.getByText('Merge (2 parents)')).toBeInTheDocument();
+    expect(screen.getAllByText(/\(UTC\+00:00\)/).length).toBeGreaterThan(0);
+
+    // Click second commit in list (UTC+01:00 offset)
+    fireEvent.click(screen.getByRole('button', { name: /Add core commit traversal/i }));
+    expect(screen.getByText('2222222222222222222222222222222222222222')).toBeInTheDocument();
+    expect(screen.getAllByText(/\(UTC\+01:00\)/).length).toBeGreaterThan(0);
+
+    // Search filter narrows down commits
+    const searchInput = screen.getByLabelText(/Search commits by message, author, or hash/i);
+    fireEvent.change(searchInput, { target: { value: 'Initial repository' } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Showing 1 of 3 commits/i)).toBeInTheDocument();
+    });
+
+    // Merges only toggle removes non-merge initial commit -> empty filter state
+    fireEvent.click(screen.getByLabelText('Merges only'));
+    await waitFor(() => {
+      expect(screen.getByText('No Matching Commits')).toBeInTheDocument();
+    });
+  });
+
+  it('filters history by branch without redundant summary revwalk and supports Arrow/Home/End keyboard navigation', async () => {
+    const api = createFixtureApi();
+    render(<App api={api} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+    const sidebar = await screen.findByRole('complementary', { name: 'References explorer' });
+
+    const commitsList = screen.getByRole('list', { name: 'Commits' });
+    fireEvent.keyDown(commitsList, { key: 'ArrowDown' });
+    expect(screen.getByText('2222222222222222222222222222222222222222')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Add core commit traversal/i })).toHaveFocus();
+
+    fireEvent.keyDown(commitsList, { key: 'End' });
+    expect(screen.getByText('3333333333333333333333333333333333333333')).toBeInTheDocument();
+
+    fireEvent.keyDown(commitsList, { key: 'Home' });
+    expect(screen.getByText('1111111111111111111111111111111111111111')).toBeInTheDocument();
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: /feature\/graph/i }));
+
+    await waitFor(() => {
+      expect(api.getCommitHistory).toHaveBeenLastCalledWith('session-1', {
+        limit: 2000,
+        includeRemoteBranches: true,
+        includeTags: true,
+        referenceFilter: 'refs/heads/feature/graph',
+      });
+    });
+
+    // Filtering should not trigger a duplicate getRepositorySummary revwalk
+    expect(api.getRepositorySummary).not.toHaveBeenCalled();
+    expect(screen.getByText('Filtered Commits')).toBeInTheDocument();
+    expect(screen.getByText('Ref: refs/heads/feature/graph')).toBeInTheDocument();
+  });
+
+  it('shows truncated history warning with boundary parent label accurately', async () => {
+    const api = createFixtureApi({
+      openRepository: vi.fn(
+        async (): Promise<OpenedSessionDto> => ({
+          sessionId: 'session-trunc',
+          summary: {
+            name: 'LargeRepo',
+            path: 'C:\\projects\\LargeRepo',
+            isBare: false,
+            isEmpty: false,
+            isShallow: false,
+            head: {
+              kind: 'detached',
+              oid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            },
+            localBranchCount: 1,
+            remoteBranchCount: 0,
+            tagCount: 0,
+            visibleCommitCount: 1,
+            historyTruncated: true,
+            historyLimit: 1,
+          },
+        }),
+      ),
+      getCommitHistory: vi.fn(
+        async (): Promise<CommitHistory> => ({
+          commits: [
+            {
+              oid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              shortOid: 'aaaaaaa',
+              summary: 'Tip commit at truncation boundary',
+              message: 'Tip commit at truncation boundary',
+              authorName: 'Waiz',
+              authorEmail: 'waiz@example.com',
+              authorTimestamp: 1_700_000_500,
+              authorOffsetMinutes: 0,
+              committerName: 'Waiz',
+              committerEmail: 'waiz@example.com',
+              committerTimestamp: 1_700_000_500,
+              committerOffsetMinutes: 0,
+              parentOids: ['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+              isRoot: false,
+              isMerge: false,
+              decorations: [],
+            },
+          ],
+          visibleCommitCount: 1,
+          historyTruncated: true,
+          historyLimit: 1,
+          missingParentIds: ['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+          isEmpty: false,
+          references: {
+            head: { kind: 'detached', oid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+            localBranches: [],
+            remoteBranches: [],
+            tags: [],
+          },
+        }),
+      ),
+    });
+
+    render(<App api={api} />);
+    fireEvent.change(screen.getByLabelText(/Or enter a repository path/i), {
+      target: { value: 'C:\\projects\\LargeRepo' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Path' }));
+
+    expect(await screen.findByText(/History Truncated \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Visible Commits \(partial\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 boundary parent commit not loaded/i)).toBeInTheDocument();
+    expect(screen.getByText(/\(outside history limit\)/i)).toBeInTheDocument();
+  });
+
+  it('shows empty unborn repository state accurately', async () => {
+    const api = createFixtureApi({
+      openRepository: vi.fn(
+        async (): Promise<OpenedSessionDto> => ({
+          sessionId: 'session-empty',
+          summary: {
+            name: 'EmptyRepo',
+            path: 'C:\\projects\\EmptyRepo',
+            isBare: false,
+            isEmpty: true,
+            isShallow: false,
+            head: { kind: 'unborn', branchName: 'main' },
+            localBranchCount: 0,
+            remoteBranchCount: 0,
+            tagCount: 0,
+            visibleCommitCount: 0,
+            historyTruncated: false,
+            historyLimit: 2000,
+          },
+        }),
+      ),
+      getCommitHistory: vi.fn(
+        async (): Promise<CommitHistory> => ({
+          commits: [],
+          visibleCommitCount: 0,
+          historyTruncated: false,
+          historyLimit: 2000,
+          missingParentIds: [],
+          isEmpty: true,
+          references: {
+            head: { kind: 'unborn', branchName: 'main' },
+            localBranches: [],
+            remoteBranches: [],
+            tags: [],
+          },
+        }),
+      ),
+    });
+
+    render(<App api={api} />);
+    fireEvent.change(screen.getByLabelText(/Or enter a repository path/i), {
+      target: { value: 'C:\\projects\\EmptyRepo' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Path' }));
+
+    expect(await screen.findByText('Empty Repository')).toBeInTheDocument();
+    expect(screen.getByText(/unborn branch "main"/i)).toBeInTheDocument();
+  });
+
+  it('supports multiple open repository sessions, isolates tab search state, and closes tabs cleanly', async () => {
+    let callCount = 0;
+    const openMock = vi.fn(async (path: string): Promise<OpenedSessionDto> => {
+      callCount += 1;
+      return {
+        sessionId: `session-${callCount}`,
+        summary: {
+          name: path.endsWith('RepoA') ? 'RepoA' : 'RepoB',
+          path,
+          isBare: false,
+          isEmpty: false,
+          isShallow: false,
+          head: {
+            kind: 'attached',
+            fullName: 'refs/heads/main',
+            shorthand: 'main',
+            oid: '1111111111111111111111111111111111111111',
+          },
+          localBranchCount: 1,
+          remoteBranchCount: 0,
+          tagCount: 0,
+          visibleCommitCount: 3,
+          historyTruncated: false,
+          historyLimit: 2000,
+        },
+      };
+    });
+
+    const api = createFixtureApi({ openRepository: openMock });
+    render(<App api={api} />);
+
+    // Open RepoA and enter a search filter
+    fireEvent.change(screen.getByLabelText(/Or enter a repository path/i), {
+      target: { value: 'C:\\repos\\RepoA' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Path' }));
+    await screen.findByRole('heading', { name: 'RepoA' });
+
+    const searchA = screen.getByLabelText(/Search commits by message, author, or hash/i);
+    fireEvent.change(searchA, { target: { value: 'Initial' } });
+    expect(searchA).toHaveValue('Initial');
+
+    // Open RepoB -> search input must start clean (not bleed from RepoA)
+    fireEvent.click(screen.getByRole('button', { name: /Open Another/i }));
+    fireEvent.change(screen.getByLabelText(/Or enter a repository path/i), {
+      target: { value: 'C:\\repos\\RepoB' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Path' }));
+    await screen.findByRole('heading', { name: 'RepoB' });
+
+    expect(screen.getByLabelText(/Search commits by message, author, or hash/i)).toHaveValue('');
+
+    // Switch back to RepoA tab
+    fireEvent.click(screen.getByRole('button', { name: 'RepoA' }));
+    expect(screen.getByRole('heading', { name: 'RepoA' })).toBeInTheDocument();
+
+    // Close RepoA tab -> invokes closeRepository and switches to RepoB
+    fireEvent.click(screen.getByRole('button', { name: 'Close RepoA' }));
+    await waitFor(() => {
+      expect(api.closeRepository).toHaveBeenCalledWith('session-1');
+      expect(screen.getByRole('heading', { name: 'RepoB' })).toBeInTheDocument();
+    });
+  });
+});

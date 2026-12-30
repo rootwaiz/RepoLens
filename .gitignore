@@ -1,0 +1,27 @@
+# Build artifacts
+/target
+/src-tauri/target
+/src-tauri/gen
+/dist
+*.rs.bk
+
+# Node / pnpm
+/node_modules
+.pnpm-store/
+
+# Environment & local config
+.env
+.env.local
+.env.*.local
+
+# IDE & OS
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# Test coverage
+/coverage
