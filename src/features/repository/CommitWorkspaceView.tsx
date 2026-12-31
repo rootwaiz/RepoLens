@@ -1,4 +1,4 @@
-import { useDeferredValue, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useDeferredValue, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { AlertTriangle, GitCommitHorizontal, GitGraph, LayoutPanelTop } from 'lucide-react';
 import type { CommitGraph, CommitHistory, CommitSummary } from '../../types/repository';
 import { CommitGraphCanvas } from '../graph/CommitGraphCanvas';
@@ -37,7 +37,7 @@ function matchesSearch(commit: CommitSummary, needle: string): boolean {
   );
 }
 
-export function CommitWorkspaceView({
+export const CommitWorkspaceView = memo(function CommitWorkspaceView({
   sessionKey,
   history,
   graph,
@@ -170,6 +170,7 @@ export function CommitWorkspaceView({
                 role="tab"
                 className="view-mode-tab"
                 aria-selected={isSelected}
+                aria-controls={`${baseTabId}-panel`}
                 tabIndex={isSelected ? 0 : -1}
                 onClick={() => setViewMode(mode.id)}
               >
@@ -219,6 +220,7 @@ export function CommitWorkspaceView({
       ) : null}
 
       <div
+        id={`${baseTabId}-panel`}
         className={`workspace-center-content mode-${viewMode}`}
         role="tabpanel"
         aria-labelledby={`${baseTabId}-${viewMode}`}
@@ -245,4 +247,4 @@ export function CommitWorkspaceView({
       </div>
     </section>
   );
-}
+});

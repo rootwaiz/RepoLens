@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useId, useRef, useState, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -95,7 +95,7 @@ interface ChangedFilesSummaryView {
   truncationReason: string | null;
 }
 
-export function CommitDetailPanel({
+export const CommitDetailPanel = memo(function CommitDetailPanel({
   commit,
   visibleCommitOids,
   missingParentIds,
@@ -118,6 +118,16 @@ export function CommitDetailPanel({
   const [focusRequestKey, setFocusRequestKey] = useState(0);
 
   const displayCommit = commit ?? commitDetail ?? null;
+  const displayCommitOid = displayCommit?.oid ?? '';
+
+  const handleDiffSelectFile = useCallback(
+    (path: string) => {
+      if (displayCommitOid) {
+        setSelection({ commitOid: displayCommitOid, filePath: path });
+      }
+    },
+    [displayCommitOid],
+  );
 
   if (!displayCommit) {
     return (
@@ -297,6 +307,7 @@ export function CommitDetailPanel({
                 role="tab"
                 className="inspection-tab"
                 aria-selected={isSelected}
+                aria-controls={`${baseTabId}-panel`}
                 tabIndex={isSelected ? 0 : -1}
                 onClick={() => setActiveTab(tab.id)}
               >
@@ -308,6 +319,7 @@ export function CommitDetailPanel({
       ) : null}
 
       <div
+        id={hasInspection ? `${baseTabId}-panel` : undefined}
         className="inspection-tabpanel"
         role={hasInspection ? 'tabpanel' : undefined}
         aria-labelledby={hasInspection ? `${baseTabId}-${activeTab}` : undefined}
@@ -492,9 +504,7 @@ export function CommitDetailPanel({
             <DiffViewer
               diff={commitDiff ?? null}
               selectedFilePath={selectedFilePath}
-              onSelectFile={(path) =>
-                setSelection({ commitOid: displayCommit.oid, filePath: path })
-              }
+              onSelectFile={handleDiffSelectFile}
               isLoading={isLoadingInspection}
               error={inspectionError}
               focusRequestKey={focusRequestKey}
@@ -504,4 +514,4 @@ export function CommitDetailPanel({
       </div>
     </aside>
   );
-}
+});

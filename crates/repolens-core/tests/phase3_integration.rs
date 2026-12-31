@@ -770,3 +770,250 @@ fn computes_contributor_analytics_normalization_utc_buckets_and_truncation_bound
     // Verify CoreError::code compatibility for any unexpected error check
     let _ = CoreError::EmptyRepository.code();
 }
+
+#[test]
+fn handles_non_utf8_tree_entry_paths_without_panicking() {
+    let dir = TempDir::new().expect("tempdir");
+    let repo = Repository::init(dir.path()).expect("init");
+
+    let sig = make_sig("Waiz", "waiz@example.com", 1_700_000_000);
+    let content = b"line 1\nline 2\nline 3\nline 4\n";
+    let blob = repo.blob(content).expect("blob");
+
+    let mut tb1 = repo.treebuilder(None).expect("treebuilder");
+    tb1.insert(b"bad\xff.txt".as_slice(), blob, 0o100644)
+        .expect("insert non-utf8 entry");
+    let tree1_oid = tb1.write().expect("write tree1");
+    let tree1 = repo.find_tree(tree1_oid).expect("find tree1");
+    let c1 = repo
+        .commit(None, &sig, &sig, "non-utf8 path root", &tree1, &[])
+        .expect("commit c1");
+
+    let detail1 = inspect_commit_detail(&repo, &c1.to_string(), None).expect("detail1");
+    assert_eq!(detail1.changed_file_count, 1);
+    assert_eq!(detail1.files[0].status, FileChangeStatus::Added);
+    assert_eq!(detail1.files[0].path, "bad\u{FFFD}.txt");
+
+    let diff1 = compute_commit_diff(&repo, &c1.to_string(), None).expect("diff1");
+    assert_eq!(diff1.files.len(), 1);
+    assert_eq!(diff1.files[0].path, "bad\u{FFFD}.txt");
+
+    let mut tb2 = repo.treebuilder(None).expect("treebuilder2");
+    tb2.insert(b"renamed\xfe.txt".as_slice(), blob, 0o100644)
+        .expect("insert renamed non-utf8 entry");
+    let tree2_oid = tb2.write().expect("write tree2");
+    let tree2 = repo.find_tree(tree2_oid).expect("find tree2");
+    let c1_commit = repo.find_commit(c1).expect("find c1");
+    let sig2 = make_sig("Waiz", "waiz@example.com", 1_700_000_010);
+    let c2 = repo
+        .commit(
+            None,
+            &sig2,
+            &sig2,
+            "rename non-utf8 path",
+            &tree2,
+            &[&c1_commit],
+        )
+        .expect("commit c2");
+
+    let detail2 = inspect_commit_detail(&repo, &c2.to_string(), None).expect("detail2");
+    assert_eq!(detail2.files.len(), 1);
+    assert_eq!(detail2.files[0].status, FileChangeStatus::Renamed);
+    assert_eq!(detail2.files[0].path, "renamed\u{FFFD}.txt");
+    assert_eq!(
+        detail2.files[0].old_path.as_deref(),
+        Some("bad\u{FFFD}.txt")
+    );
+
+    let diff2 = compute_commit_diff(&repo, &c2.to_string(), None).expect("diff2");
+    assert_eq!(diff2.files.len(), 1);
+    assert_eq!(diff2.files[0].status, FileChangeStatus::Renamed);
+    assert_eq!(diff2.files[0].path, "renamed\u{FFFD}.txt");
+    assert_eq!(diff2.files[0].old_path.as_deref(), Some("bad\u{FFFD}.txt"));
+
+    repo.reference("refs/heads/b1", c1, true, "b1").expect("b1");
+    repo.reference("refs/heads/b2", c2, true, "b2").expect("b2");
+    let cmp = compare_references(&repo, "b1", "b2", None).expect("compare non-utf8");
+    assert_eq!(cmp.changed_file_count, 1);
+    assert_eq!(cmp.files[0].status, FileChangeStatus::Renamed);
+    assert_eq!(cmp.files[0].path, "renamed\u{FFFD}.txt");
+    assert_eq!(cmp.files[0].old_path.as_deref(), Some("bad\u{FFFD}.txt"));
+}
+
+#[test]
+fn handles_oversized_identical_rename_and_giant_candidates_without_binary_misclassification() {
+    let dir = TempDir::new().expect("tempdir");
+    let repo = Repository::init(dir.path()).expect("init");
+
+    let huge_size = DEFAULT_MAX_FILE_DIFF_BYTES * 2 + 256;
+    let huge_renamed = "R".repeat(huge_size);
+    let huge_modified_v1 = "M".repeat(huge_size);
+    let huge_modified_v2 = format!("{}Z", "M".repeat(huge_size));
+    let huge_added = "A".repeat(huge_size + 128);
+    let huge_extra = "X".repeat(huge_size + 256);
+
+    let c1 = commit_files(
+        &repo,
+        &[
+            ("rename_src_huge.txt", huge_renamed.as_bytes()),
+            ("modified_huge.txt", huge_modified_v1.as_bytes()),
+        ],
+        "Initial huge blobs",
+        &[],
+        1_700_000_000,
+    );
+
+    // Modified + added giant blobs with no delete/typechange candidates skip find_similar
+    let c2 = commit_files(
+        &repo,
+        &[
+            ("rename_src_huge.txt", huge_renamed.as_bytes()),
+            ("modified_huge.txt", huge_modified_v2.as_bytes()),
+            ("added_huge.txt", huge_added.as_bytes()),
+        ],
+        "Modified and added huge blobs",
+        &[c1],
+        1_700_000_010,
+    );
+
+    let c2_diff = compute_commit_diff(&repo, &c2.to_string(), None).expect("c2 diff");
+    assert!(c2_diff.truncated);
+    let c2_by_path: BTreeMap<&str, _> =
+        c2_diff.files.iter().map(|f| (f.path.as_str(), f)).collect();
+    assert_eq!(
+        c2_by_path["modified_huge.txt"].status,
+        FileChangeStatus::Modified
+    );
+    assert!(!c2_by_path["modified_huge.txt"].is_binary);
+    assert!(c2_by_path["modified_huge.txt"].truncated);
+    assert_eq!(c2_by_path["added_huge.txt"].status, FileChangeStatus::Added);
+    assert!(!c2_by_path["added_huge.txt"].is_binary);
+    assert!(c2_by_path["added_huge.txt"].truncated);
+
+    // Identical >1 MiB rename + modified + added giant candidate blobs use exact OID matching
+    let c3 = commit_files(
+        &repo,
+        &[
+            ("rename_dst_huge.txt", huge_renamed.as_bytes()),
+            ("modified_huge.txt", huge_modified_v1.as_bytes()),
+            ("added_huge.txt", huge_added.as_bytes()),
+            ("extra_huge.txt", huge_extra.as_bytes()),
+        ],
+        "Identical huge rename plus giant candidates",
+        &[c2],
+        1_700_000_020,
+    );
+
+    let c3_detail = inspect_commit_detail(&repo, &c3.to_string(), None).expect("c3 detail");
+    assert!(c3_detail.stats_truncated);
+    assert_eq!(c3_detail.changed_file_count, 3);
+    assert!(c3_detail.files.iter().all(|f| !f.is_binary));
+
+    let c3_diff = compute_commit_diff(&repo, &c3.to_string(), None).expect("c3 diff");
+    assert!(c3_diff.truncated);
+    assert_eq!(c3_diff.files.len(), 3);
+
+    let c3_by_path: BTreeMap<&str, _> =
+        c3_diff.files.iter().map(|f| (f.path.as_str(), f)).collect();
+    assert_eq!(
+        c3_by_path["rename_dst_huge.txt"].status,
+        FileChangeStatus::Renamed
+    );
+    assert_eq!(
+        c3_by_path["rename_dst_huge.txt"].old_path.as_deref(),
+        Some("rename_src_huge.txt")
+    );
+    assert!(!c3_by_path["rename_dst_huge.txt"].is_binary);
+    assert!(c3_by_path["rename_dst_huge.txt"].truncated);
+
+    assert_eq!(
+        c3_by_path["modified_huge.txt"].status,
+        FileChangeStatus::Modified
+    );
+    assert!(!c3_by_path["modified_huge.txt"].is_binary);
+    assert!(c3_by_path["modified_huge.txt"].truncated);
+
+    assert_eq!(c3_by_path["extra_huge.txt"].status, FileChangeStatus::Added);
+    assert!(!c3_by_path["extra_huge.txt"].is_binary);
+    assert!(c3_by_path["extra_huge.txt"].truncated);
+}
+
+#[test]
+fn shallow_clone_boundary_with_non_utf8_author_returns_diff_unavailable() {
+    let origin_dir = TempDir::new().expect("origin");
+    let origin = Repository::init(origin_dir.path()).expect("init origin");
+    let c1 = commit_files(&origin, &[("f.txt", b"v1\n")], "c1", &[], 1_700_000_001);
+
+    let mut tb = origin.treebuilder(None).expect("treebuilder");
+    let blob_v2 = origin.blob(b"v2\n").expect("blob");
+    tb.insert("f.txt", blob_v2, 0o100644).expect("insert");
+    let tree_oid = tb.write().expect("write tree");
+
+    let mut raw_commit = Vec::new();
+    raw_commit.extend_from_slice(format!("tree {tree_oid}\n").as_bytes());
+    raw_commit.extend_from_slice(format!("parent {c1}\n").as_bytes());
+    raw_commit.extend_from_slice(b"author Non\xffUtf8 <bad@example.com> 1700000002 +0000\n");
+    raw_commit.extend_from_slice(b"committer Non\xffUtf8 <bad@example.com> 1700000002 +0000\n");
+    raw_commit.extend_from_slice(b"\nc2 non-utf8 author\n");
+    let c2 = origin
+        .odb()
+        .expect("odb")
+        .write(git2::ObjectType::Commit, &raw_commit)
+        .expect("write raw commit");
+
+    origin
+        .reference("refs/heads/main", c2, true, "main")
+        .expect("main");
+    origin.set_head("refs/heads/main").expect("head");
+
+    let clone_parent = TempDir::new().expect("clone parent");
+    let origin_url = format!(
+        "file:///{}",
+        origin_dir.path().to_string_lossy().replace('\\', "/")
+    );
+    let status = Command::new("git")
+        .current_dir(clone_parent.path())
+        .args(["clone", "--depth", "1", &origin_url, "shallow"])
+        .status()
+        .expect("git clone");
+    assert!(status.success());
+
+    let shallow_path = clone_parent.path().join("shallow");
+    let opened = open_repository_at(&shallow_path).expect("open shallow");
+    assert!(opened.is_shallow);
+
+    let detail_err = inspect_commit_detail(&opened.repo, &c2.to_string(), None)
+        .expect_err("shallow detail must fail");
+    assert_eq!(detail_err.code(), ErrorCode::DiffUnavailable);
+
+    let diff_err = compute_commit_diff(&opened.repo, &c2.to_string(), None)
+        .expect_err("shallow diff must fail");
+    assert_eq!(diff_err.code(), ErrorCode::DiffUnavailable);
+}
+
+#[test]
+fn comparing_unborn_head_against_existing_branch_returns_unsupported_state() {
+    let dir = TempDir::new().expect("tempdir");
+    let repo = Repository::init(dir.path()).expect("init");
+
+    let c1 = commit_files(
+        &repo,
+        &[("a.txt", b"hello\n")],
+        "Initial",
+        &[],
+        1_700_000_000,
+    );
+    repo.reference("refs/heads/main", c1, true, "main")
+        .expect("main");
+    repo.set_head("refs/heads/unborn").expect("unborn head");
+
+    let err_base = compare_references(&repo, "HEAD", "main", None)
+        .expect_err("comparing unborn HEAD base must fail");
+    assert_eq!(err_base.code(), ErrorCode::UnsupportedRepositoryState);
+    assert!(err_base.to_string().contains("unborn"));
+
+    let err_target = compare_references(&repo, "main", "HEAD", None)
+        .expect_err("comparing unborn HEAD target must fail");
+    assert_eq!(err_target.code(), ErrorCode::UnsupportedRepositoryState);
+    assert!(err_target.to_string().contains("unborn"));
+}

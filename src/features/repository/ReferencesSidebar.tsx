@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { memo, useId, useMemo, useState } from 'react';
 import { GitBranch, Globe, Layers, Tag } from 'lucide-react';
 import type { ReferenceInfo, ReferencesSnapshot } from '../../types/repository';
 
@@ -20,7 +20,7 @@ function filterRefs(items: ReferenceInfo[], needle: string): ReferenceInfo[] {
   );
 }
 
-export function ReferencesSidebar({
+export const ReferencesSidebar = memo(function ReferencesSidebar({
   references,
   selectedReference,
   onSelectReference,
@@ -56,6 +56,7 @@ export function ReferencesSidebar({
         <button
           type="button"
           className={selectedReference === null ? 'ref-btn is-selected' : 'ref-btn'}
+          aria-pressed={selectedReference === null}
           onClick={() => onSelectReference(null)}
         >
           <span className="ref-btn-name">
@@ -161,4 +162,4 @@ export function ReferencesSidebar({
       </div>
     </aside>
   );
-}
+});

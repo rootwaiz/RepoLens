@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -106,7 +107,7 @@ function buildNodeAriaLabel(node: GraphNode): string {
   return parts.join(', ');
 }
 
-export function CommitGraphCanvas({
+export const CommitGraphCanvas = memo(function CommitGraphCanvas({
   graph,
   selectedCommitOid,
   matchingCommitOids,
@@ -656,12 +657,11 @@ export function CommitGraphCanvas({
                   return (
                     <line
                       key={laneIdx}
+                      className="graph-lane-guide"
                       x1={guideX}
                       y1={10}
                       x2={guideX}
                       y2={layout.contentHeight - 10}
-                      stroke="#1f2430"
-                      strokeWidth={1}
                       strokeDasharray="2 4"
                     />
                   );
@@ -677,8 +677,12 @@ export function CommitGraphCanvas({
                     matchingCommitOids.has(item.edge.toOid);
 
                   return (
-                    <g key={item.id} opacity={edgeMatches ? 0.92 : 0.22}>
+                    <g
+                      key={item.id}
+                      className={edgeMatches ? 'graph-edge-group' : 'graph-edge-group is-dimmed'}
+                    >
                       <path
+                        className="graph-edge-path"
                         d={item.d}
                         fill="none"
                         stroke={item.color}
@@ -688,6 +692,7 @@ export function CommitGraphCanvas({
                       />
                       {item.edge.isBoundary ? (
                         <circle
+                          className="graph-edge-boundary"
                           cx={round1(item.toX)}
                           cy={round1(item.toY)}
                           r={2.5}
@@ -711,7 +716,13 @@ export function CommitGraphCanvas({
                   const { node, x, y, color, labelMetrics } = item;
                   const isSelected = node.oid === selectedCommitOid;
                   const isMatch = !matchingCommitOids || matchingCommitOids.has(node.oid);
-                  const rowOpacity = isMatch ? 1 : 0.28;
+                  const optionClassName = [
+                    'graph-node-option',
+                    isSelected ? 'is-selected' : '',
+                    !isMatch ? 'is-dimmed' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
 
                   return (
                     <g
@@ -723,12 +734,11 @@ export function CommitGraphCanvas({
                           optionRefs.current.delete(node.oid);
                         }
                       }}
-                      className="graph-node-option"
+                      className={optionClassName}
                       role="option"
                       aria-selected={isSelected}
                       aria-label={buildNodeAriaLabel(node)}
                       tabIndex={node.oid === rovingFallbackOid ? 0 : -1}
-                      opacity={rowOpacity}
                       onClick={() => {
                         if (!didDragRef.current) {
                           onSelectCommit(node.oid);
@@ -747,34 +757,28 @@ export function CommitGraphCanvas({
 
                       {/* Selection & hit target row */}
                       <rect
+                        className={isSelected ? 'graph-row-rect is-selected' : 'graph-row-rect'}
                         x={8}
                         y={round1(y - layout.config.rowHeight * 0.42)}
                         width={layout.contentWidth - 16}
                         height={round1(layout.config.rowHeight * 0.84)}
                         rx={6}
-                        fill={isSelected ? 'rgba(139, 108, 246, 0.16)' : 'transparent'}
-                        stroke={isSelected ? 'rgba(167, 139, 250, 0.6)' : 'transparent'}
-                        strokeWidth={1}
                       />
 
                       {/* Selection or match halo */}
                       {isSelected ? (
                         <circle
+                          className="graph-node-halo"
                           cx={round1(x)}
                           cy={round1(y)}
                           r={10.5}
-                          fill="rgba(139, 108, 246, 0.22)"
-                          stroke="#a78bfa"
-                          strokeWidth={1.5}
                         />
                       ) : isFilteredClientSide && isMatch ? (
                         <circle
+                          className="graph-node-match-halo"
                           cx={round1(x)}
                           cy={round1(y)}
                           r={9.5}
-                          fill="none"
-                          stroke="#a78bfa"
-                          strokeWidth={1.25}
                           strokeDasharray="2 2"
                         />
                       ) : null}
@@ -783,35 +787,52 @@ export function CommitGraphCanvas({
                       {node.isMerge ? (
                         <>
                           <circle
+                            className="graph-node-shape"
                             cx={round1(x)}
                             cy={round1(y)}
                             r={6.8}
-                            fill="#101216"
                             stroke={color}
                             strokeWidth={2.4}
                           />
-                          <circle cx={round1(x)} cy={round1(y)} r={2.8} fill={color} />
+                          <circle
+                            className="graph-node-core"
+                            cx={round1(x)}
+                            cy={round1(y)}
+                            r={2.8}
+                            fill={color}
+                          />
                         </>
                       ) : node.isRoot ? (
                         <>
                           <rect
+                            className="graph-node-shape"
                             x={round1(x - 6)}
                             y={round1(y - 6)}
                             width={12}
                             height={12}
                             rx={3}
-                            fill="#101216"
                             stroke={color}
                             strokeWidth={2.2}
                           />
-                          <circle cx={round1(x)} cy={round1(y)} r={2.4} fill={color} />
+                          <circle
+                            className="graph-node-core"
+                            cx={round1(x)}
+                            cy={round1(y)}
+                            r={2.4}
+                            fill={color}
+                          />
                         </>
                       ) : (
                         <circle
+                          className={
+                            isSelected
+                              ? 'graph-node-shape is-selected-simple'
+                              : 'graph-node-shape'
+                          }
                           cx={round1(x)}
                           cy={round1(y)}
                           r={layout.config.nodeRadius}
-                          fill={isSelected ? color : '#101216'}
+                          color={color}
                           stroke={color}
                           strokeWidth={2.4}
                         />
@@ -820,11 +841,9 @@ export function CommitGraphCanvas({
                       {/* Visual commit metadata along row */}
                       <g aria-hidden="true">
                         <text
+                          className="graph-node-oid"
                           x={layout.labelStartX}
                           y={round1(y + 4)}
-                          fill={isSelected ? '#d9ceff' : '#9aa3b8'}
-                          fontFamily="var(--font-mono)"
-                          fontSize={11.5}
                         >
                           {node.shortOid}
                         </text>
@@ -834,6 +853,7 @@ export function CommitGraphCanvas({
                           return (
                             <g key={pill.decoration.fullName}>
                               <rect
+                                className="graph-pill-bg"
                                 x={pill.x}
                                 y={round1(y - 10)}
                                 width={pill.width}
@@ -844,12 +864,10 @@ export function CommitGraphCanvas({
                                 strokeWidth={1}
                               />
                               <text
+                                className="graph-pill-text"
                                 x={pill.x + 8}
                                 y={round1(y + 3.5)}
                                 fill={style.text}
-                                fontFamily="var(--font-sans)"
-                                fontSize={10.5}
-                                fontWeight={600}
                               >
                                 {pill.textShown}
                               </text>
@@ -860,21 +878,17 @@ export function CommitGraphCanvas({
                         {labelMetrics.extraDecorations > 0 ? (
                           <g>
                             <rect
+                              className="graph-extra-bg"
                               x={labelMetrics.extraBadgeX}
                               y={round1(y - 10)}
                               width={labelMetrics.extraBadgeWidth}
                               height={20}
                               rx={9}
-                              fill="#1d212b"
-                              stroke="#4e566d"
-                              strokeWidth={1}
                             />
                             <text
+                              className="graph-extra-text"
                               x={labelMetrics.extraBadgeX + 6}
                               y={round1(y + 3.5)}
-                              fill="#adb4c4"
-                              fontFamily="var(--font-mono)"
-                              fontSize={10}
                             >
                               +{labelMetrics.extraDecorations}
                             </text>
@@ -882,12 +896,9 @@ export function CommitGraphCanvas({
                         ) : null}
 
                         <text
+                          className="graph-node-summary"
                           x={labelMetrics.summaryStartX}
                           y={round1(y + 4)}
-                          fill={isSelected ? '#eef0f6' : '#d2d7e3'}
-                          fontFamily="var(--font-sans)"
-                          fontSize={12.5}
-                          fontWeight={isSelected ? 600 : 500}
                         >
                           {labelMetrics.summaryText}
                         </text>
@@ -902,4 +913,4 @@ export function CommitGraphCanvas({
       </div>
     </div>
   );
-}
+});

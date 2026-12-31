@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { memo, useId, useMemo } from 'react';
 import { Activity, AlertTriangle, BarChart3, Calendar, RefreshCw, Users } from 'lucide-react';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import type { ActivityBucket, AppError, ContributorAnalytics } from '../../types/repository';
@@ -61,8 +61,11 @@ function ActivityTimelineSection({
   unitLabel: string;
 }) {
   const chartTitleId = useId();
-  const sorted = sortBucketsAscending(buckets);
-  const displayed = sorted.length > maxItems ? sorted.slice(-maxItems) : sorted;
+  const sorted = useMemo(() => sortBucketsAscending(buckets), [buckets]);
+  const displayed = useMemo(
+    () => (sorted.length > maxItems ? sorted.slice(-maxItems) : sorted),
+    [sorted, maxItems],
+  );
   const maxCommits = Math.max(1, ...displayed.map((b) => b.commitCount));
 
   const chartWidth = Math.max(280, displayed.length * 28 + 24);
@@ -201,7 +204,7 @@ function ActivityTimelineSection({
   );
 }
 
-export function ContributorAnalyticsView({
+export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
   analytics,
   isLoading,
   error,
@@ -490,4 +493,4 @@ export function ContributorAnalyticsView({
       ) : null}
     </section>
   );
-}
+});

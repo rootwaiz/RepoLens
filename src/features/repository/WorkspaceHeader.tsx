@@ -1,4 +1,4 @@
-import { useId, useRef, type KeyboardEvent } from 'react';
+import { memo, useId, useRef, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -28,6 +28,8 @@ interface WorkspaceHeaderProps {
   historyLimit: number;
   isRefreshing: boolean;
   activeView?: WorkspaceView;
+  viewTabIdPrefix?: string;
+  viewPanelId?: string;
   onSelectView?: (view: WorkspaceView) => void;
   onChangeHistoryLimit: (limit: number) => void;
   onRefresh: () => void;
@@ -35,7 +37,7 @@ interface WorkspaceHeaderProps {
 
 const LIMIT_OPTIONS = [200, 500, 2000, 5000];
 
-export function WorkspaceHeader({
+export const WorkspaceHeader = memo(function WorkspaceHeader({
   summary,
   visibleCommitCount,
   historyTruncated,
@@ -44,11 +46,15 @@ export function WorkspaceHeader({
   historyLimit,
   isRefreshing,
   activeView = 'history',
+  viewTabIdPrefix,
+  viewPanelId,
   onSelectView,
   onChangeHistoryLimit,
   onRefresh,
 }: WorkspaceHeaderProps) {
   const limitSelectId = useId();
+  const fallbackTabPrefix = useId();
+  const tabPrefix = viewTabIdPrefix ?? fallbackTabPrefix;
   const navTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   function handleViewKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -81,7 +87,7 @@ export function WorkspaceHeader({
   }
 
   return (
-    <header className="workspace-header">
+    <div className="workspace-header">
       <div className="repo-identity">
         <div className="repo-title-row">
           <h1 className="repo-name">{summary.name}</h1>
@@ -121,10 +127,12 @@ export function WorkspaceHeader({
                   ref={(el) => {
                     navTabRefs.current[idx] = el;
                   }}
+                  id={`${tabPrefix}-${view.id}`}
                   type="button"
                   role="tab"
                   className="view-mode-tab"
                   aria-selected={isSelected}
+                  aria-controls={viewPanelId}
                   tabIndex={isSelected ? 0 : -1}
                   onClick={() => onSelectView(view.id)}
                 >
@@ -195,12 +203,13 @@ export function WorkspaceHeader({
           className="btn"
           onClick={onRefresh}
           disabled={isRefreshing}
+          aria-busy={isRefreshing || undefined}
           aria-label="Refresh repository"
         >
           <RefreshCw size={14} aria-hidden="true" />
           <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
         </button>
       </div>
-    </header>
+    </div>
   );
-}
+});

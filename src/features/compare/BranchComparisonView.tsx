@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { memo, useId } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -202,7 +202,7 @@ function DivergingCommitsCard({
   );
 }
 
-export function BranchComparisonView({
+export const BranchComparisonView = memo(function BranchComparisonView({
   sessionId,
   references,
   comparison,
@@ -513,4 +513,4 @@ export function BranchComparisonView({
       ) : null}
     </section>
   );
-}
+});

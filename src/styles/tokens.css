@@ -9,8 +9,8 @@
   --bg-selected: rgba(139, 108, 246, 0.16);
 
   /* Accessible borders (3:1+ UI boundaries against surfaces where interactive) */
-  --border-subtle: #2a2f3c;
-  --border-strong: #4e566d;
+  --border-subtle: #2f3545;
+  --border-strong: #6d7690;
   --border-accent: #8b6cf6;
 
   /* Text hierarchy (>4.5:1 on surfaces) */
@@ -49,8 +49,8 @@
   --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
 
-  /* Scrollbars */
-  --scrollbar-thumb: #4b5264;
+  /* Scrollbars (3.4:1+ thumb vs track contrast) */
+  --scrollbar-thumb: #646d86;
   --scrollbar-track: #14171d;
 
   /* Spacing & radii */
@@ -64,7 +64,7 @@
     --bg-app: Canvas;
     --bg-surface: Canvas;
     --bg-elevated: Canvas;
-    --bg-hover: Highlight;
+    --bg-hover: ButtonFace;
     --bg-selected: Highlight;
     --border-subtle: CanvasText;
     --border-strong: CanvasText;
@@ -74,7 +74,10 @@
     --text-muted: GrayText;
     --accent: Highlight;
     --accent-strong: Highlight;
-    --accent-text: HighlightText;
+    --accent-muted: Canvas;
+    --accent-text: CanvasText;
+    --scrollbar-thumb: ButtonText;
+    --scrollbar-track: Canvas;
   }
 }
 
@@ -113,6 +116,32 @@ body,
   padding: 0 !important;
   border: 0 !important;
   white-space: nowrap !important;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  position: fixed;
+  top: 8px;
+  left: 12px;
+  z-index: 1000;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 2px solid var(--accent-strong);
+  color: var(--text-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .scroller {

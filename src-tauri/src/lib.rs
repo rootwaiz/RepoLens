@@ -591,8 +591,11 @@ mod tests {
         repo.reference("refs/heads/main", shallow_tip, true, "main")
             .expect("main");
         repo.set_head("refs/heads/main").expect("head");
-        std::fs::write(dir.path().join(".git/shallow"), format!("{shallow_tip}\n"))
-            .expect("write shallow boundary");
+        std::fs::write(
+            dir.path().join(".git").join("shallow"),
+            format!("{shallow_tip}\n"),
+        )
+        .expect("write shallow boundary");
 
         let (_app, webview) = build_mock_app();
 

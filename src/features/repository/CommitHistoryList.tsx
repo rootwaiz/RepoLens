@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CircleDot, GitMerge } from 'lucide-react';
 import { DecorationBadge } from '../../components/StatusBadge';
 import type { CommitHistory, CommitSummary } from '../../types/repository';
@@ -15,21 +15,104 @@ const ROW_STRIDE_PX = 50;
 const OVERSCAN_ROWS = 8;
 const FALLBACK_VIEWPORT_HEIGHT = 480;
 
+const COMMIT_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'short',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 function formatTimestamp(seconds: number): string {
   const date = new Date(seconds * 1000);
   if (Number.isNaN(date.getTime())) {
     return 'Unknown date';
   }
-  return date.toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return COMMIT_TIMESTAMP_FORMATTER.format(date);
 }
 
-export function CommitHistoryList({
+interface CommitHistoryRowProps {
+  commit: CommitSummary;
+  isSelected: boolean;
+  applyContentVisibility: boolean;
+  onSelectCommit: (oid: string) => void;
+  registerButtonRef: (oid: string, el: HTMLButtonElement | null) => void;
+}
+
+const CommitHistoryRow = memo(function CommitHistoryRow({
+  commit,
+  isSelected,
+  applyContentVisibility,
+  onSelectCommit,
+  registerButtonRef,
+}: CommitHistoryRowProps) {
+  return (
+    <li className={applyContentVisibility ? 'commit-row-item' : undefined}>
+      <button
+        ref={(el) => registerButtonRef(commit.oid, el)}
+        type="button"
+        className={isSelected ? 'commit-row-btn is-selected' : 'commit-row-btn'}
+        aria-pressed={isSelected}
+        onClick={() => onSelectCommit(commit.oid)}
+      >
+        <span className="commit-oid">{commit.shortOid}</span>
+        {' '}
+        <span className="commit-main">
+          <span className="commit-summary-line">
+            {commit.isMerge ? (
+              <>
+                <GitMerge
+                  size={14}
+                  role="img"
+                  aria-label="Merge commit"
+                  style={{ color: 'var(--accent-text)', flexShrink: 0 }}
+                >
+                  <title>Merge commit</title>
+                </GitMerge>
+                {' '}
+              </>
+            ) : null}
+            {commit.isRoot ? (
+              <>
+                <CircleDot
+                  size={14}
+                  role="img"
+                  aria-label="Root commit"
+                  style={{ color: 'var(--branch-local-text)', flexShrink: 0 }}
+                >
+                  <title>Root commit</title>
+                </CircleDot>
+                {' '}
+              </>
+            ) : null}
+            <span className="commit-summary-text">
+              {commit.summary.trim() || '(no commit message)'}
+            </span>
+          </span>
+
+          {commit.decorations.length > 0 ? (
+            <>
+              {' '}
+              <span className="commit-decorations">
+                {commit.decorations.map((dec) => (
+                  <DecorationBadge key={dec.fullName} decoration={dec} />
+                ))}
+              </span>
+            </>
+          ) : null}
+        </span>
+        {' '}
+        <span className="commit-author-meta">
+          <span>{commit.authorName.trim() || 'Unknown Author'}</span>
+          {' '}
+          <span>{formatTimestamp(commit.authorTimestamp)}</span>
+        </span>
+      </button>
+    </li>
+  );
+});
+
+export const CommitHistoryList = memo(function CommitHistoryList({
   history,
   filteredCommits,
   selectedCommitOid,
@@ -39,6 +122,14 @@ export function CommitHistoryList({
   const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const pendingFocusOidRef = useRef<string | null>(null);
   const lastSyncedOidRef = useRef<string | null>(null);
+
+  const registerButtonRef = useCallback((oid: string, el: HTMLButtonElement | null) => {
+    if (el) {
+      rowButtonRefs.current.set(oid, el);
+    } else {
+      rowButtonRefs.current.delete(oid);
+    }
+  }, []);
 
   const [scrollState, setScrollState] = useState({
     scrollTop: 0,
@@ -257,67 +348,19 @@ export function CommitHistoryList({
         >
           {visibleCommits.map((commit, offset) => {
             const actualIndex = startIdx + offset;
-            const isSelected = commit.oid === selectedCommitOid;
             return (
-              <li
+              <CommitHistoryRow
                 key={commit.oid}
-                className={!shouldVirtualize && actualIndex >= 25 ? 'commit-row-item' : undefined}
-              >
-                <button
-                  ref={(el) => {
-                    if (el) {
-                      rowButtonRefs.current.set(commit.oid, el);
-                    } else {
-                      rowButtonRefs.current.delete(commit.oid);
-                    }
-                  }}
-                  type="button"
-                  className={isSelected ? 'commit-row-btn is-selected' : 'commit-row-btn'}
-                  aria-pressed={isSelected}
-                  onClick={() => onSelectCommit(commit.oid)}
-                >
-                  <span className="commit-oid">{commit.shortOid}</span>
-
-                  <span className="commit-main">
-                    <span className="commit-summary-line">
-                      {commit.isMerge ? (
-                        <GitMerge
-                          size={14}
-                          aria-label="Merge commit"
-                          style={{ color: 'var(--accent-text)', flexShrink: 0 }}
-                        />
-                      ) : null}
-                      {commit.isRoot ? (
-                        <CircleDot
-                          size={14}
-                          aria-label="Root commit"
-                          style={{ color: 'var(--branch-local-text)', flexShrink: 0 }}
-                        />
-                      ) : null}
-                      <span className="commit-summary-text">
-                        {commit.summary.trim() || '(no commit message)'}
-                      </span>
-                    </span>
-
-                    {commit.decorations.length > 0 ? (
-                      <span className="commit-decorations">
-                        {commit.decorations.map((dec) => (
-                          <DecorationBadge key={dec.fullName} decoration={dec} />
-                        ))}
-                      </span>
-                    ) : null}
-                  </span>
-
-                  <span className="commit-author-meta">
-                    <span>{commit.authorName.trim() || 'Unknown Author'}</span>
-                    <span>{formatTimestamp(commit.authorTimestamp)}</span>
-                  </span>
-                </button>
-              </li>
+                commit={commit}
+                isSelected={commit.oid === selectedCommitOid}
+                applyContentVisibility={!shouldVirtualize && actualIndex >= 25}
+                onSelectCommit={onSelectCommit}
+                registerButtonRef={registerButtonRef}
+              />
             );
           })}
         </ul>
       )}
     </div>
   );
-}
+});

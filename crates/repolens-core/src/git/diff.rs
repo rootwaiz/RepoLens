@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use git2::{
-    Commit, Diff, DiffDelta, DiffFile, DiffFindOptions, FileMode, Oid, Patch, Repository, Tree,
+    Commit, Diff, DiffDelta, DiffFile, DiffFindOptions, FileMode, Odb, Oid, Patch, Repository, Tree,
 };
 
 use crate::errors::CoreError;
@@ -268,7 +266,11 @@ pub fn compute_commit_diff(
             .line_stats()
             .map_err(|err| CoreError::DiffUnavailable(err.message().to_string()))?;
 
-        let mut hunks = Vec::with_capacity(patch.num_hunks());
+        let remaining_file_lines = limits
+            .max_lines
+            .saturating_sub(total_lines_emitted)
+            .min(limits.max_file_lines);
+        let mut hunks = Vec::with_capacity(patch.num_hunks().min(remaining_file_lines).min(1024));
         let mut file_lines_emitted: usize = 0;
         let mut file_bytes_emitted: usize = 0;
         let mut file_truncated = false;
@@ -281,7 +283,11 @@ pub fn compute_commit_diff(
                 .map_err(|err| CoreError::DiffUnavailable(err.message().to_string()))?;
 
             let header = strip_trailing_line_ending(&String::from_utf8_lossy(hunk.header()));
-            let mut hunk_lines = Vec::with_capacity(line_count);
+            let remaining_lines = limits
+                .max_lines
+                .saturating_sub(total_lines_emitted)
+                .min(limits.max_file_lines.saturating_sub(file_lines_emitted));
+            let mut hunk_lines = Vec::with_capacity(line_count.min(remaining_lines).min(1024));
 
             for line_idx in 0..line_count {
                 let line = patch
@@ -363,6 +369,9 @@ pub fn compute_commit_diff(
             }
 
             if !hunk_lines.is_empty() {
+                if file_truncated {
+                    hunk_lines.shrink_to_fit();
+                }
                 hunks.push(DiffHunk {
                     header,
                     old_start: hunk.old_start(),
@@ -376,6 +385,10 @@ pub fn compute_commit_diff(
             if file_truncated {
                 break 'hunks;
             }
+        }
+
+        if file_truncated {
+            hunks.shrink_to_fit();
         }
 
         total_additions += file_additions;
@@ -425,14 +438,91 @@ pub(crate) fn build_tree_diff<'repo>(
         .diff_tree_to_tree(old_tree, new_tree, Some(&mut git_diff_opts))
         .map_err(|err| CoreError::DiffUnavailable(err.message().to_string()))?;
 
-    if diff.deltas().len() <= RENAME_DETECTION_MAX_DELTAS {
+    if diff.deltas().len() <= RENAME_DETECTION_MAX_DELTAS && has_rename_candidates(&diff) {
+        let odb = repo.odb().map_err(CoreError::from_git_operation)?;
+        let exact_match_only = diff_has_oversized_rename_candidate(&diff, &odb)?;
+
         let mut find_opts = DiffFindOptions::new();
         find_opts.renames(true).rename_limit(RENAME_DETECTION_LIMIT);
+        if exact_match_only {
+            find_opts.exact_match_only(true);
+        }
         diff.find_similar(Some(&mut find_opts))
             .map_err(|err| CoreError::DiffUnavailable(err.message().to_string()))?;
     }
 
     Ok(diff)
+}
+
+fn has_rename_candidates(diff: &Diff<'_>) -> bool {
+    let mut has_delete_candidate = false;
+    let mut has_add_candidate = false;
+
+    for delta in diff.deltas() {
+        match delta.status() {
+            git2::Delta::Deleted => has_delete_candidate = true,
+            git2::Delta::Added | git2::Delta::Copied => has_add_candidate = true,
+            git2::Delta::Typechange => {
+                has_delete_candidate = true;
+                has_add_candidate = true;
+            }
+            _ => {}
+        }
+
+        if has_delete_candidate && has_add_candidate {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn diff_has_oversized_rename_candidate(diff: &Diff<'_>, odb: &Odb<'_>) -> Result<bool, CoreError> {
+    for delta in diff.deltas() {
+        let check_old = matches!(
+            delta.status(),
+            git2::Delta::Deleted | git2::Delta::Typechange
+        );
+        let check_new = matches!(
+            delta.status(),
+            git2::Delta::Added | git2::Delta::Copied | git2::Delta::Typechange
+        );
+
+        if check_old && is_candidate_blob_oversized(odb, &delta.old_file())? {
+            return Ok(true);
+        }
+        if check_new && is_candidate_blob_oversized(odb, &delta.new_file())? {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+fn is_candidate_blob_oversized(odb: &Odb<'_>, file: &DiffFile<'_>) -> Result<bool, CoreError> {
+    let oid = file.id();
+    if oid.is_zero()
+        || matches!(
+            file.mode(),
+            FileMode::Commit | FileMode::Tree | FileMode::Unreadable
+        )
+    {
+        return Ok(false);
+    }
+
+    let size = read_blob_header_size(odb, oid)?;
+    Ok(size > MAX_INSPECTABLE_BLOB_BYTES)
+}
+
+fn read_blob_header_size(odb: &Odb<'_>, oid: Oid) -> Result<usize, CoreError> {
+    let (size, _obj_type) = odb.read_header(oid).map_err(|err| {
+        CoreError::DiffUnavailable(format!(
+            "Blob object '{}' is unavailable ({}).",
+            oid,
+            err.message()
+        ))
+    })?;
+    Ok(size)
 }
 
 pub(crate) fn summarize_diff_files(
@@ -567,13 +657,7 @@ fn inspect_diff_file(
     }
 
     let odb = repo.odb().map_err(CoreError::from_git_operation)?;
-    let (size, _obj_type) = odb.read_header(oid).map_err(|err| {
-        CoreError::DiffUnavailable(format!(
-            "Blob object '{}' is unavailable ({}).",
-            oid,
-            err.message()
-        ))
-    })?;
+    let size = read_blob_header_size(&odb, oid)?;
 
     if size > max_blob_bytes.min(MAX_DIFF_BYTES) {
         return Ok(BlobCheck {
@@ -656,14 +740,18 @@ pub(crate) fn find_shallow_missing_parent(
         .windows(2)
         .position(|w| w == b"\n\n")
         .unwrap_or(data.len());
-    let header = std::str::from_utf8(&data[..header_end]).ok()?;
-    for line in header.lines() {
-        if let Some(parent_hex) = line.strip_prefix("parent ") {
-            let trimmed = parent_hex.trim();
-            if let Ok(parent_oid) = Oid::from_str(trimmed) {
-                if repo.find_commit(parent_oid).is_err() {
-                    return Some(trimmed.to_string());
-                }
+    for line in data[..header_end].split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(parent_bytes) = line.strip_prefix(b"parent ") else {
+            continue;
+        };
+        let Ok(parent_hex) = std::str::from_utf8(parent_bytes) else {
+            continue;
+        };
+        let trimmed = parent_hex.trim();
+        if let Ok(parent_oid) = Oid::from_str(trimmed) {
+            if repo.find_commit(parent_oid).is_err() {
+                return Some(trimmed.to_string());
             }
         }
     }
@@ -725,14 +813,16 @@ fn map_delta_status(status: git2::Delta) -> Option<FileChangeStatus> {
     }
 }
 
-fn path_to_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
 fn delta_metadata(delta: &DiffDelta<'_>) -> Option<(String, Option<String>, FileChangeStatus)> {
     let status = map_delta_status(delta.status())?;
-    let new_path = delta.new_file().path().map(path_to_string);
-    let old_path = delta.old_file().path().map(path_to_string);
+    let new_path = delta
+        .new_file()
+        .path_bytes()
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+    let old_path = delta
+        .old_file()
+        .path_bytes()
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
 
     let (path, recorded_old_path) = match status {
         FileChangeStatus::Deleted => (old_path.or(new_path).unwrap_or_default(), None),

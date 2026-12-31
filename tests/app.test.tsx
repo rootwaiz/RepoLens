@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
 import type { RepoLensApi } from '../src/services/tauriClient';
@@ -12,6 +12,16 @@ import type {
   ReferenceComparison,
   RepositorySummary,
 } from '../src/types/repository';
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function createFixtureApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
   const summary: RepositorySummary = {
@@ -870,5 +880,224 @@ describe('RepoLens Phase 1 UI', () => {
       );
     });
     expect(await screen.findByText('Behind Commits (2)')).toBeInTheDocument();
+  });
+
+  it('discards stale analytics response when History Limit changes while getContributorAnalytics is pending', async () => {
+    const firstAnalytics = createDeferred<ContributorAnalytics>();
+    const secondAnalytics = createDeferred<ContributorAnalytics>();
+    const baseApi = createFixtureApi();
+    const baseAnalyticsResult = await baseApi.getContributorAnalytics('session-1');
+
+    const stale2000Analytics: ContributorAnalytics = {
+      ...baseAnalyticsResult,
+      contributors: [
+        {
+          identityKey: 'stale@example.com',
+          displayName: 'Stale Limit 2000 Author',
+          email: 'stale@example.com',
+          commitCount: 99,
+          sharePercent: 100,
+          additions: 500,
+          deletions: 100,
+          firstCommitTimestamp: 1_700_000_000,
+          lastCommitTimestamp: 1_700_000_200,
+        },
+      ],
+      contributorCount: 1,
+      totalCommitsAnalyzed: 99,
+    };
+
+    const fresh500Analytics: ContributorAnalytics = {
+      ...baseAnalyticsResult,
+      contributors: [
+        {
+          identityKey: 'fresh500@example.com',
+          displayName: 'Fresh Limit 500 Author',
+          email: 'fresh500@example.com',
+          commitCount: 5,
+          sharePercent: 100,
+          additions: 20,
+          deletions: 4,
+          firstCommitTimestamp: 1_700_000_000,
+          lastCommitTimestamp: 1_700_000_200,
+        },
+      ],
+      contributorCount: 1,
+      totalCommitsAnalyzed: 5,
+    };
+
+    let analyticsCallCount = 0;
+    const api = createFixtureApi({
+      getContributorAnalytics: vi.fn(async () => {
+        analyticsCallCount += 1;
+        return analyticsCallCount === 1 ? firstAnalytics.promise : secondAnalytics.promise;
+      }),
+    });
+
+    render(<App api={api} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+    await screen.findByRole('heading', { name: 'RepoLens' });
+
+    const viewTabs = screen.getByRole('tablist', { name: 'Repository views' });
+    fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Analytics' }));
+    expect(await screen.findByRole('region', { name: 'Contributor analytics' })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(api.getContributorAnalytics).toHaveBeenCalledTimes(1);
+    });
+    expect(api.getContributorAnalytics).toHaveBeenLastCalledWith('session-1', {
+      limit: 2000,
+      includeRemoteBranches: true,
+      includeTags: true,
+      includeLineStats: true,
+    });
+    expect(
+      screen.getByText('Analyzing contributor commits and activity timelines...'),
+    ).toBeInTheDocument();
+
+    // Change History Limit while the initial 2000-limit analytics call is still pending
+    fireEvent.change(screen.getByLabelText('History Limit'), { target: { value: '500' } });
+
+    await waitFor(() => {
+      expect(api.getContributorAnalytics).toHaveBeenCalledTimes(2);
+    });
+    expect(api.getContributorAnalytics).toHaveBeenLastCalledWith('session-1', {
+      limit: 500,
+      includeRemoteBranches: true,
+      includeTags: true,
+      includeLineStats: true,
+    });
+
+    // Resolve the stale 2000-limit response first -> must be discarded
+    await act(async () => {
+      firstAnalytics.resolve(stale2000Analytics);
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('stale@example.com')).not.toBeInTheDocument();
+    expect(screen.queryByText('Stale Limit 2000 Author')).not.toBeInTheDocument();
+    expect(
+      screen.getByText('Analyzing contributor commits and activity timelines...'),
+    ).toBeInTheDocument();
+
+    // Resolve the new 500-limit response -> must be delivered cleanly
+    await act(async () => {
+      secondAnalytics.resolve(fresh500Analytics);
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText('fresh500@example.com')).toBeInTheDocument();
+    expect(screen.getByText('Fresh Limit 500 Author')).toBeInTheDocument();
+    expect(screen.queryByText('stale@example.com')).not.toBeInTheDocument();
+  });
+
+  it('cleans up loading state without stale results when closing a tab during in-flight compareReferences', async () => {
+    const compareDeferred = createDeferred<ReferenceComparison>();
+    const baseApi = createFixtureApi();
+    const baseComparison = await baseApi.compareReferences(
+      'session-1',
+      'refs/heads/main',
+      'refs/heads/feature/graph',
+    );
+
+    const api = createFixtureApi({
+      compareReferences: vi.fn(() => compareDeferred.promise),
+    });
+
+    render(<App api={api} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+    await screen.findByRole('heading', { name: 'RepoLens' });
+
+    const viewTabs = screen.getByRole('tablist', { name: 'Repository views' });
+    fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Compare' }));
+    expect(await screen.findByRole('region', { name: 'Branch comparison' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Compare$/i }));
+    expect(screen.getByRole('button', { name: /Comparing\.\.\./i })).toBeDisabled();
+    expect(
+      screen.getByText('Comparing refs/heads/main against refs/heads/feature/graph...'),
+    ).toBeInTheDocument();
+
+    // Close the active tab while compareReferences is still pending
+    fireEvent.click(screen.getByRole('button', { name: 'Close RepoLens' }));
+    await screen.findByRole('button', { name: /Open Local Repository/i });
+    expect(api.closeRepository).toHaveBeenCalledWith('session-1');
+
+    // Re-open the repository (reusing session-1) while the old compare is still pending
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+    await screen.findByRole('heading', { name: 'RepoLens' });
+
+    const reopenedTabs = screen.getByRole('tablist', { name: 'Repository views' });
+    fireEvent.click(within(reopenedTabs).getByRole('tab', { name: 'Compare' }));
+    expect(await screen.findByRole('region', { name: 'Branch comparison' })).toBeInTheDocument();
+
+    // Must not carry over stale Comparing... loading state from the closed tab
+    expect(screen.getByRole('button', { name: /^Compare$/i })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Comparing\.\.\./i })).not.toBeInTheDocument();
+
+    // Resolving the stale pre-close compare promise must not populate the reopened session
+    await act(async () => {
+      compareDeferred.resolve(baseComparison);
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('Behind Commits (2)')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Compare$/i })).toBeEnabled();
+  });
+
+  it('cleans up refreshing state without stale updates when closing a tab during in-flight reloadSession', async () => {
+    const refreshHistoryDeferred = createDeferred<CommitHistory>();
+    const baseApi = createFixtureApi();
+    const baseHistory = await baseApi.getCommitHistory('session-1');
+    const staleReloadHistory: CommitHistory = {
+      ...baseHistory,
+      commits: baseHistory.commits.map((commit, index) =>
+        index === 0 ? { ...commit, summary: 'Stale Reloaded Commit' } : commit,
+      ),
+    };
+
+    let historyCalls = 0;
+    const api = createFixtureApi({
+      getCommitHistory: vi.fn(async () => {
+        historyCalls += 1;
+        return historyCalls === 2 ? refreshHistoryDeferred.promise : baseHistory;
+      }),
+    });
+
+    render(<App api={api} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+    await screen.findByRole('heading', { name: 'RepoLens' });
+
+    const refreshButton = screen.getByRole('button', { name: 'Refresh repository' });
+    fireEvent.click(refreshButton);
+    expect(refreshButton).toBeDisabled();
+    expect(refreshButton).toHaveTextContent('Refreshing...');
+    expect(screen.getByLabelText('History Limit')).toBeDisabled();
+
+    // Close the active tab while reloadSession is still pending
+    fireEvent.click(screen.getByRole('button', { name: 'Close RepoLens' }));
+    await screen.findByRole('button', { name: /Open Local Repository/i });
+    expect(api.closeRepository).toHaveBeenCalledWith('session-1');
+
+    // Re-open the repository (reusing session-1) while the old reload is still pending
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+    await screen.findByRole('heading', { name: 'RepoLens' });
+
+    const reopenedRefreshButton = screen.getByRole('button', { name: 'Refresh repository' });
+    expect(reopenedRefreshButton).toBeEnabled();
+    expect(reopenedRefreshButton).toHaveTextContent('Refresh');
+    expect(screen.getByLabelText('History Limit')).toBeEnabled();
+
+    // Resolving the stale pre-close reload promise must not overwrite history or alter loading state
+    await act(async () => {
+      refreshHistoryDeferred.resolve(staleReloadHistory);
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('Stale Reloaded Commit')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh repository' })).toBeEnabled();
   });
 });

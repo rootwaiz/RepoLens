@@ -53,7 +53,7 @@
   display: inline-flex;
   align-items: center;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   overflow: hidden;
   max-width: 240px;
@@ -95,7 +95,7 @@
   padding: 0;
   background: transparent;
   border: 0;
-  border-left: 1px solid var(--border-subtle);
+  border-left: 1px solid var(--border-strong);
   color: var(--text-muted);
   cursor: pointer;
 }
@@ -348,7 +348,7 @@
   justify-content: space-between;
   gap: 8px;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   padding: 4px;
 }
@@ -724,7 +724,7 @@
   align-items: center;
   flex-wrap: nowrap;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   background: var(--bg-app);
   padding: 2px;
   gap: 2px;
@@ -855,7 +855,7 @@
   min-height: 26px;
   padding: 4px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   color: var(--text-secondary);
   cursor: pointer;
@@ -895,11 +895,40 @@
   height: 100%;
 }
 
-.graph-node-option {
-  cursor: pointer;
+.graph-lane-guide {
+  stroke: #1f2430;
+  stroke-width: 1;
 }
 
-.graph-node-option:hover rect {
+.graph-edge-group {
+  opacity: 0.92;
+}
+
+.graph-edge-group.is-dimmed {
+  opacity: 0.22;
+}
+
+.graph-node-option {
+  cursor: pointer;
+  opacity: 1;
+}
+
+.graph-node-option.is-dimmed {
+  opacity: 0.28;
+}
+
+.graph-row-rect {
+  fill: transparent;
+  stroke: transparent;
+  stroke-width: 1;
+}
+
+.graph-row-rect.is-selected {
+  fill: var(--bg-selected);
+  stroke: rgba(167, 139, 250, 0.6);
+}
+
+.graph-node-option:hover .graph-row-rect:not(.is-selected) {
   fill: rgba(255, 255, 255, 0.03);
 }
 
@@ -907,9 +936,69 @@
   outline: none;
 }
 
-.graph-node-option:focus-visible rect {
+.graph-node-option:focus-visible .graph-row-rect {
   stroke: var(--accent-strong);
   stroke-width: 1.5;
+}
+
+.graph-node-halo {
+  fill: rgba(139, 108, 246, 0.22);
+  stroke: var(--accent-strong);
+  stroke-width: 1.5;
+}
+
+.graph-node-match-halo {
+  fill: none;
+  stroke: var(--accent-strong);
+  stroke-width: 1.25;
+}
+
+.graph-node-shape {
+  fill: var(--bg-app);
+}
+
+.graph-node-shape.is-selected-simple {
+  fill: currentColor;
+}
+
+.graph-node-oid {
+  fill: #9aa3b8;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.graph-node-option.is-selected .graph-node-oid {
+  fill: var(--accent-text);
+}
+
+.graph-node-summary {
+  fill: #d2d7e3;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.graph-node-option.is-selected .graph-node-summary {
+  fill: var(--text-primary);
+  font-weight: 600;
+}
+
+.graph-pill-text {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.graph-extra-bg {
+  fill: var(--bg-elevated);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.graph-extra-text {
+  fill: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
 }
 
 .graph-empty-note {
@@ -1108,7 +1197,7 @@
   gap: 8px;
   padding: 6px 8px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   color: var(--accent-text);
   font-family: var(--font-mono);
@@ -1140,4 +1229,205 @@
 .kv-val {
   color: var(--text-primary);
   overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .view-mode-tab,
+  .btn-icon {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .session-bar,
+  .workspace-header,
+  .sidebar-pane,
+  .history-toolbar,
+  .inspector-pane,
+  .welcome-panel,
+  .recent-item,
+  .metric-strip,
+  .empty-state,
+  .badge,
+  .banner,
+  .inspector-message,
+  .view-mode-tablist,
+  .session-tab-group {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+
+  .btn,
+  .btn-icon,
+  .parent-jump-btn,
+  .view-mode-tab {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+
+  .btn-primary {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+
+  .input,
+  .select {
+    background: Field;
+    color: FieldText;
+    border-color: ButtonText;
+  }
+
+  .session-tab-group.is-active,
+  .session-tab-group.is-active .session-tab-btn,
+  .session-tab-group.is-active .session-close-btn {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+
+  .view-mode-tab[aria-selected='true'] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+
+  .view-mode-tab[aria-selected='true']::after {
+    border-block-end-color: HighlightText;
+  }
+
+  .ref-btn,
+  .commit-row-btn {
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .ref-btn:hover,
+  .commit-row-btn:hover {
+    border-color: Highlight;
+  }
+
+  .ref-btn.is-selected,
+  .ref-btn.is-selected *,
+  .commit-row-btn.is-selected,
+  .commit-row-btn.is-selected * {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+
+  .commit-row-btn.is-selected .badge,
+  .commit-row-btn.is-selected .badge * {
+    background: Canvas;
+    color: CanvasText;
+    border-color: HighlightText;
+  }
+
+  .skip-link:focus,
+  .skip-link:focus-visible {
+    background: Canvas;
+    color: CanvasText;
+    border-color: Highlight;
+  }
+
+  :where(a, button, input, select, [tabindex]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  /* Graph SVG forced-colors system color mapping */
+  .graph-lane-guide {
+    stroke: GrayText;
+  }
+
+  .graph-edge-path {
+    stroke: CanvasText;
+  }
+
+  .graph-edge-boundary {
+    stroke: CanvasText;
+    fill: Canvas;
+  }
+
+  .graph-edge-group.is-dimmed,
+  .graph-node-option.is-dimmed {
+    opacity: 0.65;
+  }
+
+  .graph-row-rect {
+    fill: Canvas;
+    stroke: transparent;
+  }
+
+  .graph-row-rect.is-selected {
+    fill: Highlight;
+    stroke: Highlight;
+  }
+
+  .graph-node-option:focus-visible .graph-row-rect {
+    stroke: Highlight;
+    stroke-width: 2;
+  }
+
+  .graph-node-option.is-selected:focus-visible .graph-row-rect {
+    stroke: HighlightText;
+    stroke-width: 2;
+  }
+
+  .graph-node-halo,
+  .graph-node-match-halo {
+    fill: none;
+    stroke: Highlight;
+  }
+
+  .graph-node-option.is-selected .graph-node-halo {
+    stroke: HighlightText;
+  }
+
+  .graph-node-shape {
+    fill: Canvas;
+    stroke: CanvasText;
+  }
+
+  .graph-node-core {
+    fill: CanvasText;
+  }
+
+  .graph-node-option.is-selected .graph-node-shape {
+    fill: Highlight;
+    stroke: HighlightText;
+  }
+
+  .graph-node-option.is-selected .graph-node-shape.is-selected-simple {
+    fill: HighlightText;
+    stroke: HighlightText;
+  }
+
+  .graph-node-option.is-selected .graph-node-core {
+    fill: HighlightText;
+  }
+
+  .graph-node-oid,
+  .graph-node-summary {
+    fill: CanvasText;
+  }
+
+  .graph-node-option.is-selected .graph-node-oid,
+  .graph-node-option.is-selected .graph-node-summary {
+    fill: HighlightText;
+  }
+
+  .graph-pill-bg,
+  .graph-extra-bg {
+    fill: Canvas;
+    stroke: CanvasText;
+  }
+
+  .graph-pill-text,
+  .graph-extra-text {
+    fill: CanvasText;
+  }
 }

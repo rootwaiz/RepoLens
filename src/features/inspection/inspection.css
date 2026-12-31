@@ -63,7 +63,7 @@
   gap: 2px;
   padding: 2px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   background: var(--bg-app);
 }
 
@@ -164,7 +164,7 @@
   gap: 8px;
   padding: 6px 8px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   color: var(--text-primary);
   font: inherit;
@@ -336,7 +336,7 @@
 }
 
 .diff-file-card {
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--bg-app);
   overflow: hidden;
@@ -556,6 +556,7 @@
 
 @media (forced-colors: active) {
   .inspection-notice,
+  .inspection-tablist,
   .file-status-badge,
   .file-binary-badge,
   .diff-file-card,
@@ -565,20 +566,48 @@
     border-color: CanvasText;
   }
 
+  .inspection-tab,
+  .diff-file-toggle {
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
   .changed-file-btn.is-selected,
+  .changed-file-btn.is-selected *,
   .inspection-tab[aria-selected='true'] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
 
+  .changed-file-btn.is-selected .file-status-badge,
+  .changed-file-btn.is-selected .file-binary-badge,
+  .diff-file-card.is-selected .file-status-badge,
+  .diff-file-card.is-selected .file-binary-badge {
+    background: Canvas;
+    color: CanvasText;
+    border-color: HighlightText;
+  }
+
+  .inspection-tab[aria-selected='true']::after {
+    border-block-end-color: HighlightText;
+  }
+
   .diff-file-card.is-selected {
     border-color: Highlight;
   }
 
+  .diff-file-card.is-selected .diff-file-toggle,
+  .diff-file-card.is-selected .diff-file-toggle .diff-file-chevron,
+  .diff-file-card.is-selected .diff-file-toggle .diff-file-path,
+  .diff-file-card.is-selected .diff-file-toggle .diff-file-stats * {
+    background: Highlight;
+    color: HighlightText;
+  }
+
   .diff-hunk-row {
     background: Canvas;
-    color: Highlight;
+    color: CanvasText;
     border-top: 1px solid CanvasText;
     border-bottom: 1px solid CanvasText;
   }

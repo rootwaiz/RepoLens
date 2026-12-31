@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use git2::Repository;
 
@@ -68,7 +68,7 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
         row_by_oid.insert(unique_commits[orig_idx].oid.as_str(), row);
     }
 
-    let mut active_lanes: Vec<Option<usize>> = Vec::new();
+    let mut active_lanes = ActiveLanes::new();
     let mut node_lanes: Vec<usize> = vec![0; n];
     let mut pending_edges: Vec<PendingEdge> = Vec::with_capacity(n.saturating_mul(2));
     let mut max_lane_used: usize = 0;
@@ -76,34 +76,22 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
     for (row, &orig_idx) in ordered_indices.iter().enumerate() {
         let commit = unique_commits[orig_idx];
 
-        let mut matching_lanes: Vec<usize> = Vec::new();
-        for (lane_idx, slot) in active_lanes.iter().enumerate() {
-            if *slot == Some(row) {
-                matching_lanes.push(lane_idx);
-            }
-        }
-
-        let commit_lane = if let Some(&primary_lane) = matching_lanes.first() {
-            for lane_idx in matching_lanes {
-                active_lanes[lane_idx] = None;
-            }
+        let commit_lane = if let Some(primary_lane) = active_lanes.clear_target_row(row) {
             primary_lane
         } else {
             let best_branch_slot = commit
                 .parent_oids
                 .first()
                 .and_then(|parent_oid| row_by_oid.get(parent_oid.as_str()).copied())
-                .and_then(|parent_row| pick_branch_lane_for_parent(&active_lanes, parent_row));
+                .and_then(|parent_row| active_lanes.pick_branch_lane_for_parent(parent_row));
 
             match best_branch_slot {
                 Some(lane) => lane,
-                None => first_free_lane(&active_lanes),
+                None => active_lanes.first_free_lane(),
             }
         };
 
-        if commit_lane >= active_lanes.len() {
-            active_lanes.resize(commit_lane + 1, None);
-        }
+        active_lanes.ensure_lane_slot(commit_lane);
 
         node_lanes[row] = commit_lane;
         max_lane_used = max_lane_used.max(commit_lane);
@@ -132,17 +120,17 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
                 continue;
             };
 
-            let existing_lane = find_best_lane_for_target(&active_lanes, parent_row, commit_lane);
+            let existing_lane = active_lanes.find_best_lane_for_target(parent_row, commit_lane);
             let route_lane = if parent_index == 0 {
                 match existing_lane {
                     None => {
-                        set_lane(&mut active_lanes, commit_lane, parent_row);
+                        active_lanes.set_lane(commit_lane, parent_row);
                         commit_lane
                     }
                     Some(el) if commit_lane < el => {
                         // Keep mainline straight on the leftmost lane; leave `el` reserved until
                         // `parent_row` is reached so earlier branch edges on `el` do not collide.
-                        set_lane(&mut active_lanes, commit_lane, parent_row);
+                        active_lanes.set_lane(commit_lane, parent_row);
                         commit_lane
                     }
                     Some(el) => el,
@@ -152,8 +140,8 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
                     Some(el) => el,
                     None => {
                         let excluded = commit_lane_occupied_by_boundary.then_some(commit_lane);
-                        let new_lane = pick_free_lane_near(&active_lanes, commit_lane, excluded);
-                        set_lane(&mut active_lanes, new_lane, parent_row);
+                        let new_lane = active_lanes.pick_free_lane_near(commit_lane, excluded);
+                        active_lanes.set_lane(new_lane, parent_row);
                         max_lane_used = max_lane_used.max(new_lane);
                         new_lane
                     }
@@ -172,9 +160,7 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
             });
         }
 
-        while active_lanes.last() == Some(&None) {
-            active_lanes.pop();
-        }
+        active_lanes.trim_trailing_none();
     }
 
     let nodes: Vec<GraphNode> = ordered_indices
@@ -309,98 +295,252 @@ fn normalize_topological_order(
     Ok(ordered)
 }
 
-fn find_best_lane_for_target(
-    active_lanes: &[Option<usize>],
-    target_row: usize,
-    anchor_lane: usize,
-) -> Option<usize> {
-    active_lanes
-        .iter()
-        .enumerate()
-        .filter(|(_, slot)| **slot == Some(target_row))
-        .min_by_key(|&(lane, _)| {
-            (
-                crossing_count(active_lanes, anchor_lane, lane),
-                lane.abs_diff(anchor_lane),
-                lane,
-            )
-        })
-        .map(|(lane, _)| lane)
+#[derive(Debug)]
+struct FenwickTree {
+    cap: usize,
+    tree: Vec<usize>,
 }
 
-fn pick_branch_lane_for_parent(active_lanes: &[Option<usize>], parent_row: usize) -> Option<usize> {
-    active_lanes
-        .iter()
-        .enumerate()
-        .filter(|(_, slot)| **slot == Some(parent_row))
-        .map(|(anchor_lane, _)| {
-            let candidate = pick_free_lane_near(active_lanes, anchor_lane, None);
-            let score = (
-                crossing_count(active_lanes, anchor_lane, candidate),
-                candidate.abs_diff(anchor_lane),
-                candidate,
-            );
-            (candidate, score)
-        })
-        .min_by_key(|&(_, score)| score)
-        .map(|(candidate, _)| candidate)
-}
-
-fn first_free_lane(active_lanes: &[Option<usize>]) -> usize {
-    active_lanes
-        .iter()
-        .position(Option::is_none)
-        .unwrap_or(active_lanes.len())
-}
-
-fn crossing_count(active_lanes: &[Option<usize>], from_lane: usize, to_lane: usize) -> usize {
-    let lo = from_lane.min(to_lane);
-    let hi = from_lane.max(to_lane);
-    if hi <= lo + 1 {
-        return 0;
-    }
-    active_lanes
-        .iter()
-        .enumerate()
-        .skip(lo + 1)
-        .take(hi - lo - 1)
-        .filter(|(_, slot)| slot.is_some())
-        .count()
-}
-
-fn pick_free_lane_near(
-    active_lanes: &[Option<usize>],
-    anchor_lane: usize,
-    excluded_lane: Option<usize>,
-) -> usize {
-    let mut best_lane = active_lanes.len();
-    let mut best_score = (
-        crossing_count(active_lanes, anchor_lane, best_lane),
-        best_lane.abs_diff(anchor_lane),
-        best_lane,
-    );
-
-    for (candidate, slot) in active_lanes.iter().enumerate() {
-        if slot.is_some() || excluded_lane == Some(candidate) {
-            continue;
+impl FenwickTree {
+    fn new() -> Self {
+        Self {
+            cap: 0,
+            tree: Vec::new(),
         }
-        let score = (
-            crossing_count(active_lanes, anchor_lane, candidate),
+    }
+
+    fn ensure_len(&mut self, required_len: usize, slots: &[Option<usize>]) {
+        if required_len <= self.cap {
+            return;
+        }
+        let min_cap = required_len.max(16);
+        let new_cap = match min_cap.checked_next_power_of_two() {
+            Some(pow2) => pow2,
+            None => min_cap,
+        };
+        self.tree.clear();
+        self.tree.resize(new_cap + 1, 0);
+        self.cap = new_cap;
+
+        for (idx, slot) in slots.iter().take(new_cap).enumerate() {
+            if slot.is_some() {
+                self.tree[idx + 1] = 1;
+            }
+        }
+
+        for i in 1..=new_cap {
+            let parent = i + i.isolate_lowest_one();
+            if parent <= new_cap {
+                self.tree[parent] += self.tree[i];
+            }
+        }
+    }
+
+    fn increment(&mut self, idx: usize) {
+        let mut i = idx + 1;
+        while i <= self.cap {
+            self.tree[i] += 1;
+            i += i.isolate_lowest_one();
+        }
+    }
+
+    fn decrement(&mut self, idx: usize) {
+        let mut i = idx + 1;
+        while i <= self.cap {
+            self.tree[i] = self.tree[i].saturating_sub(1);
+            i += i.isolate_lowest_one();
+        }
+    }
+
+    fn prefix_sum(&self, end_exclusive: usize) -> usize {
+        let mut i = end_exclusive.min(self.cap);
+        let mut sum = 0;
+        while i > 0 {
+            sum += self.tree[i];
+            i -= i.isolate_lowest_one();
+        }
+        sum
+    }
+}
+
+#[derive(Debug)]
+struct ActiveLanes {
+    slots: Vec<Option<usize>>,
+    free_lanes: BTreeSet<usize>,
+    lanes_by_target: HashMap<usize, BTreeSet<usize>>,
+    occupied_bit: FenwickTree,
+}
+
+impl ActiveLanes {
+    fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            free_lanes: BTreeSet::new(),
+            lanes_by_target: HashMap::new(),
+            occupied_bit: FenwickTree::new(),
+        }
+    }
+
+    fn clear_target_row(&mut self, row: usize) -> Option<usize> {
+        let lanes = self.lanes_by_target.remove(&row)?;
+        let primary_lane = lanes.first().copied()?;
+        for lane in lanes {
+            self.slots[lane] = None;
+            self.free_lanes.insert(lane);
+            self.occupied_bit.decrement(lane);
+        }
+        Some(primary_lane)
+    }
+
+    fn ensure_lane_slot(&mut self, lane: usize) {
+        if lane < self.slots.len() {
+            return;
+        }
+        let old_len = self.slots.len();
+        let new_len = lane + 1;
+        self.slots.resize(new_len, None);
+        self.free_lanes.extend(old_len..new_len);
+        self.occupied_bit.ensure_len(new_len, &self.slots);
+    }
+
+    fn set_lane(&mut self, lane: usize, target_row: usize) {
+        self.ensure_lane_slot(lane);
+        match self.slots[lane] {
+            Some(old_target) if old_target == target_row => return,
+            Some(old_target) => {
+                if let Some(lanes) = self.lanes_by_target.get_mut(&old_target) {
+                    lanes.remove(&lane);
+                    if lanes.is_empty() {
+                        self.lanes_by_target.remove(&old_target);
+                    }
+                }
+            }
+            None => {
+                self.free_lanes.remove(&lane);
+                self.occupied_bit.increment(lane);
+            }
+        }
+        self.slots[lane] = Some(target_row);
+        self.lanes_by_target
+            .entry(target_row)
+            .or_default()
+            .insert(lane);
+    }
+
+    fn trim_trailing_none(&mut self) {
+        while self.slots.last() == Some(&None) {
+            self.slots.pop();
+            self.free_lanes.remove(&self.slots.len());
+        }
+    }
+
+    fn first_free_lane(&self) -> usize {
+        match self.free_lanes.first() {
+            Some(&lane) => lane,
+            None => self.slots.len(),
+        }
+    }
+
+    fn crossing_count(&self, from_lane: usize, to_lane: usize) -> usize {
+        let lo = from_lane.min(to_lane);
+        let hi = from_lane.max(to_lane);
+        if hi.saturating_sub(lo) <= 1 {
+            return 0;
+        }
+        let upper = self.occupied_bit.prefix_sum(hi);
+        let lower = self.occupied_bit.prefix_sum(lo + 1);
+        upper.saturating_sub(lower)
+    }
+
+    fn lane_score(&self, anchor_lane: usize, candidate: usize) -> (usize, usize, usize) {
+        (
+            self.crossing_count(anchor_lane, candidate),
             candidate.abs_diff(anchor_lane),
             candidate,
-        );
-        if score < best_score {
-            best_score = score;
-            best_lane = candidate;
+        )
+    }
+
+    fn update_best_score(
+        &self,
+        best: &mut Option<(usize, usize, usize)>,
+        anchor_lane: usize,
+        candidate: usize,
+    ) {
+        let score = self.lane_score(anchor_lane, candidate);
+        if let Some(current) = *best {
+            if score < current {
+                *best = Some(score);
+            }
+        } else {
+            *best = Some(score);
         }
     }
 
-    best_lane
-}
+    fn find_best_lane_for_target(&self, target_row: usize, anchor_lane: usize) -> Option<usize> {
+        let lanes = self.lanes_by_target.get(&target_row)?;
+        let pred = lanes.range(..=anchor_lane).next_back().copied();
+        let succ = lanes.range(anchor_lane..).next().copied();
 
-fn set_lane(active_lanes: &mut Vec<Option<usize>>, lane: usize, target_row: usize) {
-    if lane >= active_lanes.len() {
-        active_lanes.resize(lane + 1, None);
+        let mut best: Option<(usize, usize, usize)> = None;
+        for lane in [pred, succ].into_iter().flatten() {
+            self.update_best_score(&mut best, anchor_lane, lane);
+        }
+
+        best.map(|(_, _, lane)| lane)
     }
-    active_lanes[lane] = Some(target_row);
+
+    fn pick_free_lane_near(&self, anchor_lane: usize, excluded_lane: Option<usize>) -> usize {
+        let left = self
+            .free_lanes
+            .range(..=anchor_lane)
+            .rev()
+            .copied()
+            .find(|&lane| excluded_lane != Some(lane));
+        let right = self
+            .free_lanes
+            .range(anchor_lane..)
+            .copied()
+            .find(|&lane| excluded_lane != Some(lane));
+
+        let fallback = self.slots.len();
+        let mut best = Some(self.lane_score(anchor_lane, fallback));
+        for lane in [left, right].into_iter().flatten() {
+            self.update_best_score(&mut best, anchor_lane, lane);
+        }
+
+        match best {
+            Some((_, _, lane)) => lane,
+            None => fallback,
+        }
+    }
+
+    fn pick_branch_lane_for_parent(&self, parent_row: usize) -> Option<usize> {
+        let anchors = self.lanes_by_target.get(&parent_row)?;
+        if anchors.is_empty() {
+            return None;
+        }
+
+        let mut best: Option<(usize, usize, usize)> = None;
+        if anchors.len() <= self.free_lanes.len() + 1 {
+            for &anchor_lane in anchors {
+                let candidate = self.pick_free_lane_near(anchor_lane, None);
+                self.update_best_score(&mut best, anchor_lane, candidate);
+            }
+        } else {
+            for &candidate in &self.free_lanes {
+                if let Some(&left_anchor) = anchors.range(..candidate).next_back() {
+                    self.update_best_score(&mut best, left_anchor, candidate);
+                }
+                if let Some(&right_anchor) = anchors.range(candidate..).next() {
+                    self.update_best_score(&mut best, right_anchor, candidate);
+                }
+            }
+            let end_candidate = self.slots.len();
+            if let Some(&left_anchor) = anchors.range(..end_candidate).next_back() {
+                self.update_best_score(&mut best, left_anchor, end_candidate);
+            }
+        }
+
+        best.map(|(_, _, candidate)| candidate)
+    }
 }

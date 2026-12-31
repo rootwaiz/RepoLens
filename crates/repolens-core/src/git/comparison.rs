@@ -144,7 +144,9 @@ fn resolve_reference_commit<'repo>(
                         )
                     })) =>
         {
-            Err(CoreError::EmptyRepository)
+            Err(CoreError::UnsupportedRepositoryState(format!(
+                "Reference '{original_ref}' points to an unborn branch with no commits yet."
+            )))
         }
         Err(_) => Err(CoreError::UnsupportedRepositoryState(format!(
             "Reference '{original_ref}' does not resolve to a commit."

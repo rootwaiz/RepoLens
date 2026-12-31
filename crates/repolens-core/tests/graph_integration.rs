@@ -822,3 +822,166 @@ fn graph_separates_visible_merge_parent_from_boundary_mainline_and_minimizes_cro
     assert_eq!(new_branch_edge.from_lane, 3);
     assert_eq!(new_branch_edge.route_lane, 2);
 }
+
+fn make_synthetic_oid(id: usize) -> String {
+    format!("{id:07x}{:033x}", 0usize)
+}
+
+fn make_synthetic_commit(
+    oid: String,
+    parent_oids: Vec<String>,
+    is_root: bool,
+    is_merge: bool,
+) -> CommitSummary {
+    let short_oid = oid[..7].to_string();
+    CommitSummary {
+        oid,
+        short_oid: short_oid.clone(),
+        summary: format!("Commit {short_oid}"),
+        message: format!("Commit {short_oid}"),
+        author_name: "Waiz".to_string(),
+        author_email: "waiz@example.com".to_string(),
+        author_timestamp: 1_700_000_000,
+        author_offset_minutes: 0,
+        committer_name: "Waiz".to_string(),
+        committer_email: "waiz@example.com".to_string(),
+        committer_timestamp: 1_700_000_000,
+        committer_offset_minutes: 0,
+        parent_oids,
+        is_root,
+        is_merge,
+        decorations: Vec::new(),
+    }
+}
+
+#[test]
+fn graph_handles_2000_parallel_branches_sharing_one_root_commit() {
+    const BRANCH_COUNT: usize = 2_000;
+    let root_oid = make_synthetic_oid(1);
+
+    let mut commits = Vec::with_capacity(BRANCH_COUNT + 1);
+    for i in 0..BRANCH_COUNT {
+        let branch_oid = make_synthetic_oid(i + 2);
+        let commit = make_synthetic_commit(branch_oid, vec![root_oid.clone()], false, false);
+        commits.push(commit);
+    }
+    let root_commit = make_synthetic_commit(root_oid.clone(), Vec::new(), true, false);
+    commits.push(root_commit);
+
+    let history = CommitHistory {
+        visible_commit_count: commits.len(),
+        commits,
+        history_truncated: false,
+        history_limit: DEFAULT_HISTORY_LIMIT,
+        missing_parent_ids: Vec::new(),
+        is_empty: false,
+        references: ReferencesSnapshot {
+            head: HeadState::Unborn { branch_name: None },
+            local_branches: Vec::new(),
+            remote_branches: Vec::new(),
+            tags: Vec::new(),
+        },
+    };
+
+    let graph = build_commit_graph_from_history(&history).expect("2000-branch graph");
+    assert_graph_invariants(&graph);
+    assert_eq!(graph.visible_commit_count, BRANCH_COUNT + 1);
+    assert_eq!(graph.nodes.len(), BRANCH_COUNT + 1);
+    assert_eq!(graph.edges.len(), BRANCH_COUNT);
+    assert!(graph.lane_count >= 1);
+
+    let root_node = graph.nodes.last().expect("root node");
+    assert_eq!(root_node.oid, root_oid);
+    assert!(root_node.is_root);
+    assert_eq!(root_node.row, BRANCH_COUNT);
+
+    for (row, node) in graph.nodes[..BRANCH_COUNT].iter().enumerate() {
+        assert_eq!(node.row, row);
+        assert!(!node.is_root);
+        assert!(node.lane < graph.lane_count);
+    }
+
+    for edge in &graph.edges {
+        assert_eq!(edge.to_oid, root_oid);
+        assert_eq!(edge.to_row, Some(BRANCH_COUNT));
+        assert!(!edge.is_boundary);
+        assert!(!edge.is_merge_edge);
+        assert!(edge.route_lane < graph.lane_count);
+    }
+}
+
+#[test]
+fn graph_handles_2000_concurrent_parallel_lanes_with_shared_ancestors() {
+    const BRANCH_COUNT: usize = 2_000;
+    const EXTRA_TIPS: usize = 100;
+    let root_oid = make_synthetic_oid(1);
+    let octopus_oid = make_synthetic_oid(2);
+    let sub_root_oid = make_synthetic_oid(3);
+    let branch_oids: Vec<String> = (0..BRANCH_COUNT)
+        .map(|i| make_synthetic_oid(100 + i))
+        .collect();
+
+    let mut commits = Vec::with_capacity(BRANCH_COUNT + EXTRA_TIPS + 3);
+    let octopus = make_synthetic_commit(octopus_oid.clone(), branch_oids.clone(), false, true);
+    commits.push(octopus);
+
+    // Descending convergence onto `root` occupies 500 upper lanes simultaneously.
+    for oid in branch_oids[1_500..2_000].iter().rev() {
+        let commit = make_synthetic_commit(oid.clone(), vec![root_oid.clone()], false, false);
+        commits.push(commit);
+    }
+
+    // Converge a middle band onto `sub_root` to create free interior lanes alongside 500+ anchors.
+    for oid in branch_oids[1_450..1_500].iter().rev() {
+        let commit = make_synthetic_commit(oid.clone(), vec![sub_root_oid.clone()], false, false);
+        commits.push(commit);
+    }
+    let sub_root = make_synthetic_commit(sub_root_oid, vec![root_oid.clone()], false, false);
+    commits.push(sub_root);
+
+    // New parallel tips branching off `root` while 500+ anchors and 49 interior free lanes coexist.
+    for i in 0..EXTRA_TIPS {
+        let tip_oid = make_synthetic_oid(3_000 + i);
+        let commit = make_synthetic_commit(tip_oid, vec![root_oid.clone()], false, false);
+        commits.push(commit);
+    }
+
+    for oid in branch_oids[..1_450].iter().rev() {
+        let commit = make_synthetic_commit(oid.clone(), vec![root_oid.clone()], false, false);
+        commits.push(commit);
+    }
+
+    let root_commit = make_synthetic_commit(root_oid.clone(), Vec::new(), true, false);
+    commits.push(root_commit);
+
+    let expected_nodes = commits.len();
+    let history = CommitHistory {
+        visible_commit_count: expected_nodes,
+        commits,
+        history_truncated: false,
+        history_limit: DEFAULT_HISTORY_LIMIT,
+        missing_parent_ids: Vec::new(),
+        is_empty: false,
+        references: ReferencesSnapshot {
+            head: HeadState::Unborn { branch_name: None },
+            local_branches: Vec::new(),
+            remote_branches: Vec::new(),
+            tags: Vec::new(),
+        },
+    };
+
+    let graph = build_commit_graph_from_history(&history).expect("2000-lane graph");
+    assert_graph_invariants(&graph);
+    assert_eq!(graph.visible_commit_count, expected_nodes);
+    assert_eq!(graph.nodes.len(), expected_nodes);
+    assert_eq!(graph.lane_count, BRANCH_COUNT);
+
+    let root_node = graph.nodes.last().expect("root node");
+    assert_eq!(root_node.oid, root_oid);
+    assert!(root_node.is_root);
+
+    let octopus_node = &graph.nodes[0];
+    assert_eq!(octopus_node.oid, octopus_oid);
+    assert!(octopus_node.is_merge);
+    assert_eq!(octopus_node.parent_oids.len(), BRANCH_COUNT);
+}

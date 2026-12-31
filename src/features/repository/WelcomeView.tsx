@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { memo, useId, useState, type FormEvent } from 'react';
 import { FolderOpen, GitBranch, Trash2 } from 'lucide-react';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import type { AppError } from '../../types/repository';
@@ -14,7 +14,7 @@ interface WelcomeViewProps {
   onRemoveRecent: (path: string) => void;
 }
 
-export function WelcomeView({
+export const WelcomeView = memo(function WelcomeView({
   recentRepositories,
   isOpening,
   error,
@@ -36,9 +36,9 @@ export function WelcomeView({
   }
 
   return (
-    <main className="welcome-main" id="main-content">
+    <main className="welcome-main" id="main-content" tabIndex={-1}>
       <div className="welcome-container">
-        <header className="welcome-hero">
+        <div className="welcome-hero">
           <div className="welcome-title-row">
             <span className="welcome-logo" aria-hidden="true">
               <GitBranch size={20} />
@@ -48,7 +48,7 @@ export function WelcomeView({
               <p className="welcome-tagline">See the history behind your code.</p>
             </div>
           </div>
-        </header>
+        </div>
 
         {error ? <ErrorBanner error={error} onDismiss={onDismissError} /> : null}
 
@@ -131,4 +131,4 @@ export function WelcomeView({
       </div>
     </main>
   );
-}
+});

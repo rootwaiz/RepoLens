@@ -4,140 +4,231 @@
 
 **RepoLens** is an open-source, cross-platform desktop application designed to make Git repository history easier to explore, visualize, and understand.
 
-By transforming commit histories, branches, merges, and repository activity into an interactive visual experience, RepoLens aims to help developers understand not just what changed, but how their codebase evolved over time.
+By transforming commit histories, branches, tags, diffs, and contributor activity into a fast, interactive desktop workspace, RepoLens helps developers understand not only what changed, but how their codebase evolved over time.
 
-> 🚧 **Status: Early Development**
+> **Status: `v0.1.0` Release Foundation**
 >
-> RepoLens is currently under active development. Features, architecture, and APIs may change as the project evolves.
+> Phases 1–4 are implemented across the Rust analysis core (`crates/repolens-core`), Tauri 2 desktop runtime (`src-tauri`), and React 19 + TypeScript workspace (`src`). RepoLens is fully usable for read-only local repository inspection, interactive commit graph visualization, commit/diff inspection, branch comparison, and contributor analytics. Local SQLite caching remains planned for a post-`v0.1.0` milestone.
 
 ---
 
 ## Overview
 
-Git history contains valuable information about how software evolves. However, understanding complex branching structures, merge relationships, and long commit histories can sometimes be challenging.
+Git history contains rich insight into how software evolves, yet complex branching topologies, merge relationships, and long commit logs can be difficult to navigate from terminal output alone.
 
-RepoLens aims to make that information accessible through an intuitive desktop interface and a dedicated Git analysis engine.
+RepoLens makes that history accessible through a dedicated Rust Git analysis engine and a responsive desktop interface built around three core ideas:
 
-The project is built around three core ideas:
+- **Visualize:** Turn Git commit history into a deterministic, interactive DAG commit graph.
+- **Explore:** Navigate commits, branches, remote-tracking refs, tags, and file-level diffs with bounded safeguards.
+- **Understand:** Compare branches and inspect contributor leaderboards and UTC activity timelines across your repository.
 
-- **Visualize:** Turn Git commit history into an interactive graph.
-- **Explore:** Navigate commits, branches, tags, and changes with ease.
-- **Understand:** Discover patterns and insights hidden within repository history.
+## Features
 
-## Planned Features
+- [x] **Local Git repository exploration (`git2`)**: Open standard working trees, bare repositories, shallow clones, detached `HEAD` states, and unborn/empty repositories across multi-tab sessions.
+- [x] **Interactive SVG commit graph visualization**: Deterministic topological lane assignment, first-parent continuity, merge/boundary routing, row-sliced virtualization, pan/zoom/fit controls, and keyboard navigation (`Split`, `Graph`, and `List` modes).
+- [x] **Branch, tag, and remote-tracking explorer**: Live reference filtering, remote-branch and tag visibility toggles, commit search (message, author, email, full/short OID), and merge-only filtering.
+- [x] **Commit inspection and metadata**: Full and short commit hashes, clickable parent links, reference decorations, author/committer timestamps with original timezone offsets, and baseline comparison mode (`parent`, `firstParent`, `emptyTree`).
+- [x] **Bounded file-level diff viewer**: Unified hunks with old/new line numbers, rename/copy detection, binary file detection, collapsible file cards, and configurable safeguards (`200` files, `20,000` lines, and `2 MiB` default commit limits; `512 KiB` / `4,000` lines per file).
+- [x] **Contributor analytics**: Case-insensitive email identity normalization, commit share leaderboards, bounded line addition/deletion totals, and UTC daily/monthly activity timelines.
+- [x] **Repository overview**: Dashboard summarizing `HEAD` status, branch/tag counts, visible commit bounds, contributor counts, active days, and top contributors.
+- [x] **Branch & reference comparison**: Base vs. target reference comparison with swap action, merge-base resolution, ahead/behind commit lists, and tree-to-tree changed file summaries.
+- [x] **Local-first, read-only design**: Offline `git2` configuration (`default-features = false`) with zero Git repository mutations and zero remote uploads.
+- [ ] **SQLite local caching**: Persistent cross-session caching for commit metadata and analytics indexes (planned).
 
-The following features are part of the initial development roadmap.
+## Screenshots
 
-- [ ] Local Git repository exploration
-- [ ] Interactive commit graph visualization
-- [ ] Branch and merge relationship analysis
-- [ ] Commit inspection and metadata
-- [ ] File-level diff viewer
-- [ ] Contributor analytics
-- [ ] Repository activity timeline
-- [ ] Commit search and filtering
-- [ ] Branch comparison
-- [ ] Local-first repository analysis
+RepoLens organizes repository exploration into a dedicated Welcome screen and four tabbed workspace views (images will be added alongside tagged release artifacts):
+
+- **Overview (`RepositoryOverviewView`)**: Displays repository identity, `HEAD` / bare / shallow / partial-history badges, local/remote/tag counts, visible commit span, top contributors preview, and one-click navigation into History, Compare, and Analytics.
+- **History — Commit Graph, List & Inspector (`CommitWorkspaceView` + `CommitDetailPanel` + `DiffViewer`)**: Pairs a filterable reference sidebar and `Split` / `Graph` / `List` history canvas with an expandable commit inspector showing metadata, parent commits, changed-file summaries, and collapsible unified diff cards.
+- **Compare (`BranchComparisonView`)**: Lets you pick or swap any two local branches, remote-tracking branches, or tags to inspect their merge base, exclusive ahead/behind commit lists, and file-level change totals.
+- **Analytics (`ContributorAnalyticsView`)**: Presents repository activity summaries, normalized contributor leaderboards with commit share percentages and line stats, and interactive UTC monthly and daily activity charts and tables.
 
 ## Technology Stack
 
-RepoLens uses a combination of modern technologies to balance performance, maintainability, and cross-platform compatibility.
+RepoLens separates pure Git analysis, native desktop IPC, and UI rendering across focused tools and libraries:
 
-| Technology | Purpose |
-|---|---|
-| Rust | Core engine and Git analysis |
-| Tauri 2 | Cross-platform desktop runtime |
-| React | User interface |
-| TypeScript | Type-safe frontend development |
-| Vite | Frontend tooling |
-| git2-rs | Git repository access |
-| SQLite | Planned local caching |
+| Layer / Technology | Package / Version | Purpose |
+|---|---|---|
+| Rust Core Engine | `repolens-core` `0.1.0` (Edition 2021) | Pure Git inspection, traversal, graph layout, diff, comparison, and analytics |
+| Git Library | `git2` `0.22` (`default-features = false`) | Offline, read-only local Git object, reference, revwalk, and tree diff access |
+| Serialization & Errors | `serde` `1`, `thiserror` `2` | Strongly typed Rust/IPC DTOs and structured `ErrorCode` mapping |
+| Desktop Runtime | `Tauri` `2.13.1` (`src-tauri`) | Cross-platform desktop shell, `AppState` UUID session registry, `spawn_blocking` IPC, native folder dialog (`tauri-plugin-dialog` `2.9.0`) |
+| Frontend UI | `React` `19.3.1` + `TypeScript` `6.0.3` | Multi-tab workspace, virtualized commit list, interactive SVG graph, diff & analytics views |
+| Icons & Build Tooling | `lucide-react` `1.97.0`, `Vite` `8.4.6` | Crisp iconography and fast frontend bundling |
+| Frontend Testing & Linting | `Vitest` `5.1.2`, Testing Library, `ESLint` `10.17.0` | Component, layout, accessibility, and strict TypeScript verification |
+| Local Cache | `SQLite` | Planned post-`v0.1.0` local caching |
 
 ## Architecture
 
-RepoLens is designed around a modular architecture that separates Git analysis from the desktop application.
+RepoLens enforces a strict three-layer architecture so Git domain logic remains testable and independent of desktop or UI frameworks:
 
 ```text
 RepoLens
+├── src/                                  (React 19 + TypeScript 6 Frontend)
+│   ├── app/                              Multi-tab session workspace & state reducer
+│   ├── features/
+│   │   ├── overview/                     Repository overview dashboard
+│   │   ├── repository/                   Welcome view, header, reference sidebar, list, inspector
+│   │   ├── graph/                        SVG viewport, virtualization & pan/zoom layout
+│   │   ├── inspection/                   Collapsible unified diff viewer
+│   │   ├── compare/                      Branch & reference comparison view
+│   │   └── analytics/                    Contributor leaderboard & UTC timelines
+│   ├── services/tauriClient.ts           Typed Tauri IPC wrapper (10 commands)
+│   └── types/repository.ts               Mirrored camelCase TypeScript contracts
 │
-├── Frontend
-│   └── React + TypeScript
+├── src-tauri/                            (Tauri 2 Desktop Runtime)
+│   ├── capabilities/default.json         Minimal window permissions (core:default, dialog:allow-open)
+│   ├── tauri.conf.json                   Window configuration, CSP, and native bundler settings
+│   └── src/
+│       ├── state/sessions.rs             Thread-safe UUID -> canonical PathBuf session registry
+│       ├── commands/                     Async IPC handlers offloading work via spawn_blocking
+│       └── error.rs                      Structured AppError serialization
 │
-├── Desktop Runtime
-│   └── Tauri 2
-│
-└── Core Engine
-    └── Rust
-        ├── Repository Reader
-        ├── Commit Analyzer
-        ├── Graph Engine
-        ├── Reference Explorer
-        ├── Diff Analyzer
-        └── Analytics Engine
+└── crates/repolens-core/                 (Pure Rust Git Engine — zero Tauri/React deps)
+    └── src/
+        ├── repository/loader.rs          Path canonicalization, repo discovery, HEAD resolution
+        ├── git/
+        │   ├── references.rs             Local branches, remote branches, lightweight/annotated tags
+        │   ├── history.rs                Bounded topological revwalk & repository summaries
+        │   ├── graph.rs                  Deterministic lane allocator, merge routing & boundary stubs
+        │   ├── diff.rs                   Bounded diffs, rename/copy detection, binary/blob guards
+        │   ├── comparison.rs             Merge-base & ahead/behind reference comparison
+        │   └── analytics.rs              Email normalization, UTC buckets & bounded line stats
+        ├── models/                       Serializable DTOs and safeguard constants
+        └── errors.rs                     CoreError & 10-variant ErrorCode catalog
 ```
 
-The Rust core is intended to remain independent from the Tauri application, allowing its functionality to be reused in other interfaces or tools in the future.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/TECHNICAL_SPEC.md](docs/TECHNICAL_SPEC.md), and [docs/GRAPH_ENGINE.md](docs/GRAPH_ENGINE.md) for full architectural and protocol documentation.
 
 ## Design Principles
 
-RepoLens follows a few fundamental principles:
+RepoLens follows five fundamental principles:
 
 **Local-first**
 
-Repository analysis should happen locally. Your source code and repository history should not need to be uploaded to an external service.
+Repository analysis runs locally on your machine. Your source code and repository history do not need to be uploaded to an external service.
 
 **Read-only by design**
 
-RepoLens is intended to analyze Git repositories without modifying their contents or history.
+RepoLens inspects Git repositories without modifying branches, commits, working trees, indexes, or Git configuration.
 
 **Cross-platform**
 
-The application targets Windows, macOS, and Linux.
+The application targets Windows, macOS, and Linux using Rust, Tauri 2, and standard web technologies.
 
 **Performance-oriented**
 
-Resource-intensive operations belong in the Rust core, while the frontend focuses on visualization and interaction.
+Repository traversal, graph topology, diff computation, and analytics run off the UI thread in `crates/repolens-core` with explicit bounds, while the frontend virtualizes commit rows and SVG graph slices.
 
 **Open source**
 
-The project is developed in the open, with an emphasis on transparency, maintainability, and community contributions.
+Developed in the open under the MIT License with an emphasis on clarity, testability, and community contributions.
+
+## Supported Platforms
+
+- **Windows**: Windows 10 / 11 (x64) with WebView2
+- **macOS**: macOS on Apple Silicon and Intel (Xcode Command Line Tools required for building from source)
+- **Linux**: Ubuntu/Debian and modern distributions with WebKitGTK 4.1 (`libwebkit2gtk-4.1`)
+
+## Installation
+
+Prebuilt desktop installers (`.msi` / `.exe` on Windows, `.dmg` / `.app` on macOS, `.deb` / `.AppImage` on Linux) will be published on the [GitHub Releases](https://github.com/rootwaiz/RepoLens/releases) page when tagged releases are distributed.
+
+Until you install a release binary, you can run or package RepoLens directly from source using the instructions below.
+
+## Development
+
+### Prerequisites
+
+Install the shared toolchain on all platforms:
+
+- **Rust toolchain** (`rustup`, `rustc`, and `cargo` supporting Rust Edition 2021)
+- **Node.js** (LTS) and **pnpm**
+
+Plus the native Tauri 2 prerequisites for your operating system:
+
+- **Windows**:
+  - Microsoft C++ Build Tools (MSVC) and Windows 10/11 SDK
+  - Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11)
+- **macOS**:
+  - Xcode Command Line Tools (`xcode-select --install`)
+- **Linux (Ubuntu / Debian)**:
+  - System libraries required by Tauri 2 and `git2`:
+    ```bash
+    sudo apt update
+    sudo apt install -y \
+      libwebkit2gtk-4.1-dev \
+      build-essential \
+      libssl-dev \
+      libayatana-appindicator3-dev \
+      librsvg2-dev
+    ```
+
+### Getting Started
+
+1. Clone the repository and install JavaScript dependencies:
+
+   ```bash
+   git clone https://github.com/rootwaiz/RepoLens.git
+   cd RepoLens
+   pnpm install
+   ```
+
+2. Start the full Tauri desktop application in development mode (launches Vite on `http://127.0.0.1:1420` and attaches the native desktop shell):
+
+   ```bash
+   pnpm tauri dev
+   ```
+
+   *(Note: `pnpm dev` starts only the standalone Vite frontend server; opening local repositories requires the Tauri desktop runtime via `pnpm tauri dev`.)*
+
+3. Run the verification suite:
+
+   ```bash
+   pnpm typecheck
+   pnpm lint
+   pnpm test
+   cargo test --workspace
+   ```
+
+## Building
+
+To typecheck and bundle only the frontend assets (`dist/`):
+
+```bash
+pnpm build
+```
+
+To compile the release Rust binary and package the native desktop application/installer for your host OS (`bundle.targets: "all"` in `src-tauri/tauri.conf.json`):
+
+```bash
+pnpm tauri build
+```
 
 ## Roadmap
 
 | Milestone | Description | Status |
 |---|---|---|
-| v0.1.0 | Foundation and repository reader | Planned |
-| v0.2.0 | Interactive commit graph | Planned |
-| v0.3.0 | Commit inspection and diff viewer | Planned |
-| v0.4.0 | Analytics and branch comparison | Planned |
-| v1.0.0 | Stable cross-platform release | Planned |
+| `v0.1.0` | Repository foundation, `git2` core engine, interactive SVG commit graph, commit inspection & bounded diff viewer, overview, branch comparison, contributor analytics, and accessibility polish | Implemented |
+| `v0.2.0` | SQLite local caching for faster cross-session history/analytics indexing and extended repository insights | Planned |
+| `v1.0.0` | Stable cross-platform packaged releases and expanded workflow polish | Planned |
 
-The roadmap is subject to change as development progresses.
+## Documentation
 
-## Development
-
-RepoLens is being developed with Rust, Tauri, React, and TypeScript.
-
-### Prerequisites
-
-- Rust toolchain
-- Node.js
-- pnpm
-- Tauri development dependencies for your operating system
-
-### Getting Started
-
-Development setup instructions will be published as the initial application scaffold becomes available.
-
-For now, follow the repository's development progress and upcoming documentation.
+- [Architecture Overview](docs/ARCHITECTURE.md)
+- [IPC & Data Model Technical Spec](docs/TECHNICAL_SPEC.md)
+- [Commit Graph Engine Deep Dive](docs/GRAPH_ENGINE.md)
+- [Developer Architecture Guide](docs/CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+- [Security Policy](SECURITY.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ## Contributing
 
-Contributions, ideas, bug reports, and technical discussions are welcome.
+Contributions, bug reports, ideas, and technical discussions are welcome.
 
-As the project is currently in early development, the architecture and contribution guidelines are still evolving.
-
-Before submitting major changes, consider opening an issue to discuss the proposed implementation.
+Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before opening a pull request. For major architectural changes, consider opening an issue first to discuss the design.
 
 ## License
 

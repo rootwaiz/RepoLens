@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import type { AppError, CommitDiff, FileChangeStatus, FileDiff } from '../../types/repository';
@@ -66,7 +66,7 @@ interface DiffFileCardProps {
   registerCardRef: (path: string, el: HTMLElement | null) => void;
 }
 
-function DiffFileCard({
+const DiffFileCard = memo(function DiffFileCard({
   file,
   bodyId,
   isSelected,
@@ -94,7 +94,7 @@ function DiffFileCard({
           type="button"
           className="diff-file-toggle"
           aria-expanded={isExpanded}
-          aria-controls={bodyId}
+          aria-controls={isExpanded ? bodyId : undefined}
           onClick={() => onToggle(file.path)}
         >
           <span className="diff-file-toggle-left">
@@ -198,9 +198,9 @@ function DiffFileCard({
       ) : null}
     </article>
   );
-}
+});
 
-export function DiffViewer({
+export const DiffViewer = memo(function DiffViewer({
   diff,
   selectedFilePath,
   onSelectFile,
@@ -223,13 +223,13 @@ export function DiffViewer({
     [collapsedState, currentDiffKey],
   );
 
-  function registerCardRef(path: string, el: HTMLElement | null) {
+  const registerCardRef = useCallback((path: string, el: HTMLElement | null) => {
     if (el) {
       fileCardRefs.current.set(path, el);
     } else {
       fileCardRefs.current.delete(path);
     }
-  }
+  }, []);
 
   useEffect(() => {
     if (!selectedFilePath) {
@@ -264,33 +264,37 @@ export function DiffViewer({
     }
   }, [selectedFilePath, focusRequestKey, currentDiffKey]);
 
-  function handleToggleFile(path: string) {
-    const currentlyCollapsed = effectiveCollapsedPaths.has(path);
-    const nextPaths = new Set(effectiveCollapsedPaths);
-    if (currentlyCollapsed) {
-      nextPaths.delete(path);
-      suppressedAutoExpandPathRef.current = null;
-    } else {
-      nextPaths.add(path);
-      suppressedAutoExpandPathRef.current = path;
-    }
+  const handleToggleFile = useCallback(
+    (path: string) => {
+      setCollapsedState((prev) => {
+        const activePaths = prev.diffKey === currentDiffKey ? prev.paths : EMPTY_COLLAPSED_PATHS;
+        const nextPaths = new Set(activePaths);
+        if (nextPaths.has(path)) {
+          nextPaths.delete(path);
+          suppressedAutoExpandPathRef.current = null;
+        } else {
+          nextPaths.add(path);
+          suppressedAutoExpandPathRef.current = path;
+        }
+        return {
+          diffKey: currentDiffKey,
+          paths: nextPaths,
+        };
+      });
+      onSelectFile?.(path);
+    },
+    [currentDiffKey, onSelectFile],
+  );
 
-    setCollapsedState({
-      diffKey: currentDiffKey,
-      paths: nextPaths,
-    });
-    onSelectFile?.(path);
-  }
-
-  function handleExpandAll() {
+  const handleExpandAll = useCallback(() => {
     suppressedAutoExpandPathRef.current = null;
     setCollapsedState({
       diffKey: currentDiffKey,
       paths: new Set(),
     });
-  }
+  }, [currentDiffKey]);
 
-  function handleCollapseAll() {
+  const handleCollapseAll = useCallback(() => {
     if (!diff) {
       return;
     }
@@ -299,7 +303,7 @@ export function DiffViewer({
       diffKey: currentDiffKey,
       paths: new Set(diff.files.map((file) => file.path)),
     });
-  }
+  }, [diff, selectedFilePath, currentDiffKey]);
 
   return (
     <section
@@ -391,4 +395,4 @@ export function DiffViewer({
       )}
     </section>
   );
-}
+});

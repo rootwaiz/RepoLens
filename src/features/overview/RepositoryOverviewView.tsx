@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -91,7 +92,7 @@ function ContributorPreviewRow({
   );
 }
 
-export function RepositoryOverviewView({
+export const RepositoryOverviewView = memo(function RepositoryOverviewView({
   summary,
   references,
   analytics,
@@ -423,4 +424,4 @@ export function RepositoryOverviewView({
       </div>
     </section>
   );
-}
+});
