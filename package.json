@@ -2,6 +2,7 @@
   "name": "repolens",
   "version": "0.1.0",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "description": "See the history behind your code.",
   "type": "module",
   "scripts": {
