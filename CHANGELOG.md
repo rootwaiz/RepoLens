@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Licensing Migration (Effective December 31, 2026):** Migrated RepoLens from the MIT License (which governed historical commits `71832d7` through `4a9ba35`) to the **PolyForm Noncommercial License 1.0.0** (`SPDX: PolyForm-Noncommercial-1.0.0`) with `Required Notice: Copyright (c) 2026 Waiz`. RepoLens is **Source-Available** software for noncommercial use; commercial use requires separate authorization from the copyright holder ([`docs/LICENSING.md`](docs/LICENSING.md)).
+
 ### Planned
 
 - Persistent SQLite local caching for cross-session commit metadata and contributor analytics indexing.

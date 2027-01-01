@@ -104,6 +104,14 @@ pnpm build
 
 ---
 
+## Licensing & Contributions
+
+RepoLens is **Source-Available** software; noncommercial use is governed by the **PolyForm Noncommercial License 1.0.0** (`SPDX: PolyForm-Noncommercial-1.0.0`), see [LICENSE](LICENSE) and [docs/LICENSING.md](docs/LICENSING.md).
+
+This project does not currently require a Contributor License Agreement (CLA) and does not claim exclusive commercial relicensing rights over external contributions. As noted in [docs/LICENSING.md](docs/LICENSING.md), commercial relicensing of future external contributions would require an appropriate contributor agreement or explicit permission from the respective contributors.
+
+---
+
 ## Reporting Security Issues
 
 Do **not** open public GitHub issues for suspected security vulnerabilities. Follow the private reporting process in [SECURITY.md](SECURITY.md).

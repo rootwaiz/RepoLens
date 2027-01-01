@@ -2,7 +2,7 @@
 
 ### See the history behind your code.
 
-**RepoLens** is an open-source, cross-platform desktop application designed to make Git repository history easier to explore, visualize, and understand.
+**RepoLens** is a **Source-Available**, cross-platform desktop application designed to make Git repository history easier to explore, visualize, and understand.
 
 By transforming commit histories, branches, tags, diffs, and contributor activity into a fast, interactive desktop workspace, RepoLens helps developers understand not only what changed, but how their codebase evolved over time.
 
@@ -121,9 +121,9 @@ The application targets Windows, macOS, and Linux using Rust, Tauri 2, and stand
 
 Repository traversal, graph topology, diff computation, and analytics run off the UI thread in `crates/repolens-core` with explicit bounds, while the frontend virtualizes commit rows and SVG graph slices.
 
-**Open source**
+**Source-Available**
 
-Developed in the open under the MIT License with an emphasis on clarity, testability, and community contributions.
+Source code is publicly accessible under the [PolyForm Noncommercial License 1.0.0](LICENSE) (`SPDX: PolyForm-Noncommercial-1.0.0`) with an emphasis on clarity, testability, and noncommercial collaboration.
 
 ## Supported Platforms
 
@@ -220,6 +220,7 @@ pnpm tauri build
 - [IPC & Data Model Technical Spec](docs/TECHNICAL_SPEC.md)
 - [Commit Graph Engine Deep Dive](docs/GRAPH_ENGINE.md)
 - [Developer Architecture Guide](docs/CONTRIBUTING.md)
+- [Licensing Policy & Migration Notes](docs/LICENSING.md)
 - [Changelog](CHANGELOG.md)
 - [Security Policy](SECURITY.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
@@ -232,7 +233,14 @@ Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_
 
 ## License
 
-RepoLens is licensed under the [MIT License](LICENSE).
+RepoLens is **Source-Available** software: its source code is publicly accessible for inspection and noncommercial use.
+
+- **Noncommercial use:** Governed by the **PolyForm Noncommercial License 1.0.0** (`SPDX: PolyForm-Noncommercial-1.0.0`); see [LICENSE](LICENSE).
+- **Commercial use:** Any use for a commercial purpose requires separate authorization from the copyright holder.
+- **Modifications and redistribution:** Permitted for noncommercial purposes subject to [LICENSE](LICENSE), including preserving `Required Notice: Copyright (c) 2026 Waiz` and a copy of the license text or its URL (`https://polyformproject.org/licenses/noncommercial/1.0.0`).
+- **Commercial inquiries:** Direct inquiries regarding commercial licensing to the copyright holder (**Waiz**) via [https://github.com/rootwaiz](https://github.com/rootwaiz).
+
+See [docs/LICENSING.md](docs/LICENSING.md) for migration history, third-party dependency licensing, and contributor licensing policy.
 
 ## Author
 
