@@ -37,12 +37,43 @@ RepoLens makes that history accessible through a dedicated Rust Git analysis eng
 
 ## Screenshots
 
-RepoLens organizes repository exploration into a dedicated Welcome screen and four tabbed workspace views (images will be added alongside tagged release artifacts):
+RepoLens organizes repository exploration into a dedicated Welcome screen and four tabbed workspace views:
 
-- **Overview (`RepositoryOverviewView`)**: Displays repository identity, `HEAD` / bare / shallow / partial-history badges, local/remote/tag counts, visible commit span, top contributors preview, and one-click navigation into History, Compare, and Analytics.
-- **History — Commit Graph, List & Inspector (`CommitWorkspaceView` + `CommitDetailPanel` + `DiffViewer`)**: Pairs a filterable reference sidebar and `Split` / `Graph` / `List` history canvas with an expandable commit inspector showing metadata, parent commits, changed-file summaries, and collapsible unified diff cards.
-- **Compare (`BranchComparisonView`)**: Lets you pick or swap any two local branches, remote-tracking branches, or tags to inspect their merge base, exclusive ahead/behind commit lists, and file-level change totals.
-- **Analytics (`ContributorAnalyticsView`)**: Presents repository activity summaries, normalized contributor leaderboards with commit share percentages and line stats, and interactive UTC monthly and daily activity charts and tables.
+### Welcome Screen
+
+Open local Git repositories via native folder picker or path entry, inspect read-only guarantees, and reopen recent workspaces.
+
+![RepoLens Welcome Screen](docs/screenshots/welcome.png)
+
+### Repository Overview (`RepositoryOverviewView`)
+
+Displays repository identity, `HEAD` / bare / shallow / partial-history badges, local/remote/tag counts, visible commit span, top contributors preview, and one-click navigation into History, Compare, and Analytics.
+
+![RepoLens Repository Overview](docs/screenshots/overview.png)
+
+### Commit Graph & Inspector (`CommitWorkspaceView` + `CommitDetailPanel`)
+
+Pairs a filterable reference sidebar and `Split` / `Graph` / `List` history canvas with an expandable commit inspector showing metadata, parent commits, decorations, and changed-file summaries.
+
+![RepoLens Commit Graph and Inspector](docs/screenshots/commit-graph.png)
+
+### Unified Diff Viewer (`DiffViewer`)
+
+Renders collapsible per-file unified diff cards with added/removed line highlighting, binary detection, truncation guards, and explicit merge-parent comparison notices.
+
+![RepoLens Unified Diff Viewer](docs/screenshots/diff-viewer.png)
+
+### Compare (`BranchComparisonView`)
+
+Lets you pick or swap any two local branches, remote-tracking branches, or tags to inspect their merge base, exclusive ahead/behind commit lists, and file-level change totals.
+
+![RepoLens Branch and Reference Comparison](docs/screenshots/compare.png)
+
+### Analytics (`ContributorAnalyticsView`)
+
+Presents repository activity summaries, normalized contributor leaderboards with commit share percentages and line stats, and interactive UTC monthly and daily activity charts and tables.
+
+![RepoLens Contributor Analytics](docs/screenshots/analytics.png)
 
 ## Technology Stack
 
