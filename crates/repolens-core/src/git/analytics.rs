@@ -7,13 +7,14 @@ use crate::errors::CoreError;
 use crate::git::diff::{
     build_tree_diff, find_shallow_missing_parent, inspect_delta_blobs, MAX_INSPECTABLE_BLOB_BYTES,
 };
-use crate::git::history::read_commit_history;
+use crate::git::history::read_commit_history_with_monitor;
 use crate::models::{
     ActivityBucket, AnalyticsOptions, ContributorAnalytics, ContributorStat, ExtensionHotspot,
     FileHotspot, HeadState, HistoryOptions, HourActivity, RepositoryHotspots, RepositoryOverview,
     TemporalCadence, WeekdayActivity, DEFAULT_ANALYTICS_LIMIT, DEFAULT_ANALYTICS_MAX_DIFF_COMMITS,
     DEFAULT_EXTENSION_HOTSPOTS_LIMIT, DEFAULT_FILE_HOTSPOTS_LIMIT, MAX_ANALYTICS_DIFF_COMMITS,
 };
+use crate::progress::{CancellationFlag, OperationMonitor, OperationProgress, OperationStage};
 use crate::repository::OpenedRepository;
 
 const MOST_ACTIVE_CONTRIBUTORS_LIMIT: usize = 5;
@@ -115,6 +116,27 @@ pub fn compute_contributor_analytics(
     opened: &OpenedRepository,
     options: Option<&AnalyticsOptions>,
 ) -> Result<ContributorAnalytics, CoreError> {
+    compute_contributor_analytics_with_control(opened, options, None, None)
+}
+
+/// Computes repository overview metrics, contributor statistics, and UTC activity timelines
+/// with cooperative cancellation and progress reporting.
+pub fn compute_contributor_analytics_with_control(
+    opened: &OpenedRepository,
+    options: Option<&AnalyticsOptions>,
+    cancel: Option<&CancellationFlag>,
+    on_progress: Option<&(dyn Fn(OperationProgress) + Send + Sync)>,
+) -> Result<ContributorAnalytics, CoreError> {
+    let mut monitor = OperationMonitor::new(cancel, on_progress);
+    compute_contributor_analytics_with_monitor(opened, options, &mut monitor)
+}
+
+pub(crate) fn compute_contributor_analytics_with_monitor(
+    opened: &OpenedRepository,
+    options: Option<&AnalyticsOptions>,
+    monitor: &mut OperationMonitor<'_>,
+) -> Result<ContributorAnalytics, CoreError> {
+    monitor.check_cancelled()?;
     let opts = options.cloned().unwrap_or_default();
     let history_opts = HistoryOptions {
         limit: Some(opts.limit.unwrap_or(DEFAULT_ANALYTICS_LIMIT)),
@@ -124,7 +146,8 @@ pub fn compute_contributor_analytics(
         ..HistoryOptions::default()
     };
 
-    let history = read_commit_history(&opened.repo, &history_opts)?;
+    let history = read_commit_history_with_monitor(&opened.repo, &history_opts, monitor)?;
+    monitor.check_cancelled()?;
 
     let repo_is_empty = matches!(history.references.head, HeadState::Unborn { .. })
         && history.references.local_branches.is_empty()
@@ -135,6 +158,7 @@ pub fn compute_contributor_analytics(
     let is_partial = history.history_truncated;
 
     if history.commits.is_empty() {
+        monitor.report(OperationStage::ComputingAnalytics, 0, Some(0), true);
         let overview = RepositoryOverview {
             name: opened.name.clone(),
             path: opened.canonical_root.to_string_lossy().into_owned(),
@@ -179,6 +203,22 @@ pub fn compute_contributor_analytics(
         .max_diff_commits
         .unwrap_or(DEFAULT_ANALYTICS_MAX_DIFF_COMMITS)
         .min(MAX_ANALYTICS_DIFF_COMMITS);
+    let diff_target = if opts.include_line_stats {
+        total_commits_analyzed.min(max_diff_commits)
+    } else {
+        0
+    };
+
+    if diff_target > 0 {
+        monitor.report(OperationStage::DiffingCommits, 0, Some(diff_target), true);
+    } else {
+        monitor.report(
+            OperationStage::ComputingAnalytics,
+            0,
+            Some(total_commits_analyzed),
+            true,
+        );
+    }
 
     let mut contributors_map: HashMap<String, ContributorAccumulator> = HashMap::new();
     let mut day_buckets: BTreeMap<String, BucketAccumulator> = BTreeMap::new();
@@ -196,6 +236,7 @@ pub fn compute_contributor_analytics(
     let mut total_deletions: usize = 0;
 
     for (idx, commit) in history.commits.iter().enumerate() {
+        monitor.check_cancelled()?;
         let ts = commit.author_timestamp;
         latest_commit_timestamp = Some(latest_commit_timestamp.map_or(ts, |cur| cur.max(ts)));
         earliest_visible_timestamp = Some(earliest_visible_timestamp.map_or(ts, |cur| cur.min(ts)));
@@ -206,7 +247,13 @@ pub fn compute_contributor_analytics(
             normalize_contributor_identity(&commit.author_name, &commit.author_email);
 
         let (additions, deletions) = if opts.include_line_stats && idx < max_diff_commits {
-            let stats = compute_commit_line_stats(&opened.repo, &commit.oid, ts, &mut hotspot_acc)?;
+            let stats = compute_commit_line_stats(
+                &opened.repo,
+                &commit.oid,
+                ts,
+                &mut hotspot_acc,
+                monitor,
+            )?;
             if stats.skipped_any {
                 line_stats_truncated = true;
             }
@@ -256,7 +303,31 @@ pub fn compute_contributor_analytics(
         month_entry.commit_count += 1;
         month_entry.additions += additions;
         month_entry.deletions += deletions;
+
+        if opts.include_line_stats && idx < max_diff_commits {
+            monitor.report(
+                OperationStage::DiffingCommits,
+                idx + 1,
+                Some(diff_target),
+                idx + 1 == diff_target,
+            );
+        } else {
+            monitor.report(
+                OperationStage::ComputingAnalytics,
+                idx + 1,
+                Some(total_commits_analyzed),
+                idx + 1 == total_commits_analyzed,
+            );
+        }
     }
+
+    monitor.report(
+        OperationStage::ComputingAnalytics,
+        total_commits_analyzed,
+        Some(total_commits_analyzed),
+        true,
+    );
+    monitor.check_cancelled()?;
 
     finalize_cadence_peaks(&mut cadence);
 
@@ -545,7 +616,9 @@ fn compute_commit_line_stats(
     oid_str: &str,
     commit_timestamp: i64,
     hotspots: &mut HotspotAccumulator,
+    monitor: &OperationMonitor<'_>,
 ) -> Result<CommitLineStats, CoreError> {
+    monitor.check_cancelled()?;
     let oid = Oid::from_str(oid_str).map_err(CoreError::from_git_operation)?;
     let commit = repo
         .find_commit(oid)
@@ -606,6 +679,7 @@ fn compute_commit_line_stats(
     let mut skipped_any = delta_count > MAX_ANALYTICS_DELTAS_PER_COMMIT;
 
     for idx in 0..delta_count.min(MAX_ANALYTICS_DELTAS_PER_COMMIT) {
+        monitor.check_cancelled()?;
         let Some(delta) = diff.get_delta(idx) else {
             continue;
         };

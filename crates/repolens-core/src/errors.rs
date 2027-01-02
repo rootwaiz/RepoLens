@@ -13,6 +13,7 @@ pub enum ErrorCode {
     DiffUnavailable,
     HistoryLimitReached,
     UnsupportedRepositoryState,
+    OperationCancelled,
     InternalError,
 }
 
@@ -46,6 +47,9 @@ pub enum CoreError {
     #[error("Repository is in an unsupported state: {0}")]
     UnsupportedRepositoryState(String),
 
+    #[error("The repository operation was cancelled.")]
+    OperationCancelled,
+
     #[error("An unexpected internal repository error occurred: {0}")]
     InternalError(String),
 }
@@ -63,6 +67,7 @@ impl CoreError {
             Self::DiffUnavailable(_) => ErrorCode::DiffUnavailable,
             Self::HistoryLimitReached { .. } => ErrorCode::HistoryLimitReached,
             Self::UnsupportedRepositoryState(_) => ErrorCode::UnsupportedRepositoryState,
+            Self::OperationCancelled => ErrorCode::OperationCancelled,
             Self::InternalError(_) => ErrorCode::InternalError,
         }
     }

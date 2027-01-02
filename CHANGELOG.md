@@ -8,7 +8,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-*Post-`0.2.0` changes will be documented here.*
+*Post-`0.3.0` changes will be documented here.*
+
+---
+
+## [0.3.0] - 2027-01-02
+
+Minor performance, scalability, and responsiveness release delivering Large Repository Support & Incremental History: cursor/frontier-based pagination with automatic stale-cursor recovery, interval-indexed SVG graph virtualization, cooperative background cancellation with real measurable progress reporting, non-blocking multi-session execution, synthetic multi-scale fixtures, and reproducible Rust/frontend benchmark suites.
+
+### Added
+
+- **Cursor / Frontier-Based Incremental History Pagination (`crates/repolens-core/src/models/commit.rs`, `git/history.rs`, `src/app/App.tsx`)**
+  - Extended `HistoryOptions` with `cursor?: string | null` alongside backward-compatible `offset`, and extended `CommitHistory` and `CommitGraph` with `nextCursor` and `cursorStale`.
+  - Implemented `"rlc1:"` URL-safe base64 JSON `HistoryCursor` encoding/decoding (`HISTORY_CURSOR_VERSION = 1`, `fingerprint`, `scopeHash`, `nextOffset`, `lastOid`, `frontierOids` capped at `MAX_CURSOR_FRONTIER_OIDS = 128`, and `frontierTruncated`) bound to the repository fingerprint (`compute_repository_fingerprint`) and traversal scope (`compute_history_scope_hash`).
+  - Added automatic stale cursor invalidation when repository references/`HEAD`, filter scope, or boundary `lastOid` diverge (restarting traversal cleanly from offset `0` with `cursorStale: true`, and resetting from page 1 in `App.tsx` without merging stale pages while preserving `selectedCommitOid` when present).
+  - Added `merge_commit_history_pages` in `crates/repolens-core/src/git/history.rs` to deduplicate pages, recompute boundary `missingParentIds`, and propagate pagination cursors, while `summarize_repository_with_control` clears `offset: None` and `cursor: None`.
+  - Normalized cursor fields in SQLite `options_hash` keying and skipped caching `cursor_stale` responses so stale resets never poison persistent cache snapshots.
+
+- **Interval-Indexed SVG Graph Virtualization & Responsive Canvas (`src/features/graph/layout.ts`, `CommitGraphCanvas.tsx`, `tests/graphPerf.test.tsx`)**
+  - Added `EDGE_BUCKET_SIZE = 32` interval-indexed edge bucketing (`edgeBuckets`) in `computeGraphLayout` paired with `computeVisibleRowRange` and `sliceVisibleGraphRows` so pan/scroll slicing inspects only buckets intersecting the visible row window instead of scanning all edges.
+  - Memoized `CommitGraphCanvas`, `GraphLaneGuides`, `GraphEdgeLayer`, `GraphEdgeItem`, and `GraphNodeRow` with `React.memo`, added direct `requestAnimationFrame`-throttled transform updates on `transformGroupRef` during pointer drags (flushing React viewport state on `pointerUp`), and kept `O(1)` keyboard navigation lookup via `layout.nodeByOid` and ASCII width estimation via `ASCII_WIDTH_CLASS`.
+  - Preserved pan/zoom viewport coordinates and `selectedCommitOid` across incremental history page growth (`2,000` → `4,000+` nodes), backed by Fenwick-tree lane scoring in `crates/repolens-core/src/git/graph.rs`.
+
+- **Cooperative Background Cancellation & Measurable Progress Reporting (`crates/repolens-core/src/progress.rs`, `src-tauri/src/state/operations.rs`, `src/`)**
+  - Added `CancellationFlag`, `OperationStage` (`discoveringReferences`, `traversingHistory`, `buildingGraph`, `computingAnalytics`, `diffingCommits`, `readingCache`, `writingCache`), throttled `OperationProgress` emission (`OperationMonitor`), and `*_with_control` core entry points across history, summary, graph, analytics, and cached wrappers.
+  - Added `ErrorCode::OperationCancelled` (`CoreError::OperationCancelled`), expanding the `ErrorCode` catalog to 11 variants across Rust and `src/types/repository.ts`.
+  - Added `OperationRegistry` and RAII `OperationGuard` in `src-tauri/src/state/operations.rs` with instance tracking for shared logical `operationId` batches (such as `Promise.all` refreshes), `cancel_repository_operation` IPC command (`CancelOperationResult`), session cancellation inside `close_repository`, optional `operationId` parameters on `get_repository_summary`, `get_commit_history`, `get_commit_graph`, and `get_contributor_analytics`, and the `"repolens://operation-progress"` event channel (`OperationProgressEvent`), keeping multi-session `spawn_blocking` tasks lock-free and non-blocking.
+  - Enforced SQLite `indexing_runs` `'cancelled'` safety in `crates/repolens-core/src/cache/sqlite.rs`: cancelled writes roll back uncommitted transactions and mark runs `'cancelled'` (`commit_count = NULL`) rather than `'completed'`.
+  - Added per-session operation tracking, strict tab/session isolation, `OperationProgressReadout` (rendering `<progress>` only when `total !== null && total > 0` with zero fake percentages), and cooperative Cancel + retry UI in `WorkspaceHeader`, `CommitWorkspaceView`, and `ContributorAnalyticsView` (`tests/v03Features.test.tsx`).
+
+- **Synthetic Multi-Scale Git Fixtures & Reproducible Benchmark Suites**
+  - Added `crates/repolens-core/tests/common/mod.rs` generating deterministic synthetic repositories across `100`, `500`, `2,000`, `10,000`, and `50,000` commits (`SyntheticScale`, multi-branch divergence/convergence, normal/nested merges, lightweight/annotated tags, and an orphan root branch).
+  - Added zero-dependency Rust benchmark runner `crates/repolens-core/examples/bench_repolens.rs` (`--scales`, `--stress`, `--all`, `--verify`) reporting fixture generation, cold/warm history & SQLite cache timings, `limit=2000` cursor pagination, graph layout, analytics, SQLite DB sizes, and OS RSS/peak memory.
+  - Added frontend performance and virtualization benchmark suite `tests/graphPerf.test.tsx` and documented measured methodology, baseline comparisons, and capacity limits in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and [`docs/adr/0005-cursor-pagination-cancellation-virtualization.md`](docs/adr/0005-cursor-pagination-cancellation-virtualization.md).
+
+### Changed
+
+- Bumped Cargo workspace (`repolens-core`, `repolens`), `package.json`, `src-tauri/tauri.conf.json`, `src/app/version.ts`, and project documentation from `0.2.0` to `0.3.0`.
 
 ---
 

@@ -888,6 +888,8 @@ fn degrades_gracefully_on_corrupt_db_bad_json_unwritable_path_and_lock_timeout()
     let mut locker = Connection::open(&lock_db).expect("open locker");
     let locker_ready = Arc::new(Barrier::new(2));
     let locker_ready_bg = Arc::clone(&locker_ready);
+    let release_lock = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release_lock_bg = Arc::clone(&release_lock);
     let locker_thread = thread::spawn(move || {
         let tx = locker
             .transaction_with_behavior(TransactionBehavior::Exclusive)
@@ -898,7 +900,12 @@ fn degrades_gracefully_on_corrupt_db_bad_json_unwritable_path_and_lock_timeout()
         )
         .expect("acquire write lock");
         locker_ready_bg.wait();
-        thread::sleep(Duration::from_millis(2_400));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !release_lock_bg.load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(50));
+        }
         tx.commit().expect("commit locker tx");
     });
 
@@ -912,6 +919,7 @@ fn degrades_gracefully_on_corrupt_db_bad_json_unwritable_path_and_lock_timeout()
         &lock_cache,
     )
     .expect("locked db falls back cleanly");
+    release_lock.store(true, std::sync::atomic::Ordering::Release);
     assert_eq!(locked_read.cache_hit, Some(false));
     locker_thread.join().expect("join locker");
     assert!(lock_cache

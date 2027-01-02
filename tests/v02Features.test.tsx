@@ -2628,8 +2628,8 @@ describe('RepoLens v0.2.0 Frontend Features', () => {
   });
 
   describe('5. Application version surface (WelcomeView, WorkspaceHeader, RepositoryOverviewView)', () => {
-    it('surfaces v0.2.0 cleanly in WelcomeView and across opened workspace views', async () => {
-      expect(APP_VERSION).toBe('0.2.0');
+    it('surfaces v0.3.0 cleanly in WelcomeView and across opened workspace views', async () => {
+      expect(APP_VERSION).toBe('0.3.0');
 
       const { unmount } = render(
         <WelcomeView
@@ -2643,20 +2643,20 @@ describe('RepoLens v0.2.0 Frontend Features', () => {
         />,
       );
 
-      const welcomeVersionBadge = screen.getByLabelText('Version 0.2.0');
-      expect(welcomeVersionBadge).toHaveTextContent('v0.2.0');
+      const welcomeVersionBadge = screen.getByLabelText('Version 0.3.0');
+      expect(welcomeVersionBadge).toHaveTextContent('v0.3.0');
       unmount();
 
       const api = createV02FixtureApi();
       await openRepositoryInApp(api);
 
-      expect(screen.getByLabelText('Version 0.2.0')).toHaveTextContent('v0.2.0');
+      expect(screen.getByLabelText('Version 0.3.0')).toHaveTextContent('v0.3.0');
 
       const viewTabs = screen.getByRole('tablist', { name: 'Repository views' });
       fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Overview' }));
 
       const overviewPanel = await screen.findByRole('region', { name: 'Repository overview' });
-      expect(within(overviewPanel).getByLabelText('Version 0.2.0')).toHaveTextContent('v0.2.0');
+      expect(within(overviewPanel).getByLabelText('Version 0.3.0')).toHaveTextContent('v0.3.0');
     });
   });
 });

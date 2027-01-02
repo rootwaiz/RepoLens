@@ -14,8 +14,8 @@ function escapeRegExp(value: string): string {
 }
 
 describe('Release Version Consistency', () => {
-  it('aligns APP_VERSION, Cargo.toml, package.json, tauri.conf.json, README.md, CHANGELOG.md, and SECURITY.md at 0.2.0', () => {
-    const expectedVersion = '0.2.0';
+  it('aligns APP_VERSION, Cargo.toml, package.json, tauri.conf.json, README.md, CHANGELOG.md, and SECURITY.md at 0.3.0', () => {
+    const expectedVersion = '0.3.0';
     const [major, minor] = expectedVersion.split('.');
     const expectedSeries = `${major}.${minor}.x`;
 

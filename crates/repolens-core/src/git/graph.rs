@@ -4,10 +4,11 @@ use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use git2::Repository;
 
 use crate::errors::CoreError;
-use crate::git::history::read_commit_history;
+use crate::git::history::read_commit_history_with_monitor;
 use crate::models::{
     CommitGraph, CommitHistory, CommitSummary, GraphEdge, GraphNode, HistoryOptions,
 };
+use crate::progress::{CancellationFlag, OperationMonitor, OperationProgress, OperationStage};
 
 #[derive(Debug)]
 struct PendingEdge {
@@ -26,8 +27,20 @@ pub fn build_commit_graph(
     repo: &Repository,
     options: &HistoryOptions,
 ) -> Result<CommitGraph, CoreError> {
-    let history = read_commit_history(repo, options)?;
-    build_commit_graph_from_history(&history)
+    build_commit_graph_with_control(repo, options, None, None)
+}
+
+/// Reads commit history using `options` and computes the deterministic commit DAG and lane layout
+/// with cooperative cancellation and progress reporting.
+pub fn build_commit_graph_with_control(
+    repo: &Repository,
+    options: &HistoryOptions,
+    cancel: Option<&CancellationFlag>,
+    on_progress: Option<&(dyn Fn(OperationProgress) + Send + Sync)>,
+) -> Result<CommitGraph, CoreError> {
+    let mut monitor = OperationMonitor::new(cancel, on_progress);
+    let history = read_commit_history_with_monitor(repo, options, &mut monitor)?;
+    build_commit_graph_from_history_with_monitor(&history, &mut monitor)
 }
 
 /// Computes a deterministic commit graph layout from an existing `CommitHistory`.
@@ -35,7 +48,28 @@ pub fn build_commit_graph(
 /// Topology and lane positions are derived strictly from commit parent relationships,
 /// independent of any UI or SVG rendering coordinates.
 pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<CommitGraph, CoreError> {
+    build_commit_graph_from_history_with_control(history, None, None)
+}
+
+/// Computes a deterministic commit graph layout from an existing `CommitHistory`
+/// with cooperative cancellation and progress reporting.
+pub fn build_commit_graph_from_history_with_control(
+    history: &CommitHistory,
+    cancel: Option<&CancellationFlag>,
+    on_progress: Option<&(dyn Fn(OperationProgress) + Send + Sync)>,
+) -> Result<CommitGraph, CoreError> {
+    let mut monitor = OperationMonitor::new(cancel, on_progress);
+    build_commit_graph_from_history_with_monitor(history, &mut monitor)
+}
+
+pub(crate) fn build_commit_graph_from_history_with_monitor(
+    history: &CommitHistory,
+    monitor: &mut OperationMonitor<'_>,
+) -> Result<CommitGraph, CoreError> {
+    monitor.check_cancelled()?;
+
     if history.commits.is_empty() {
+        monitor.report(OperationStage::BuildingGraph, 0, Some(0), true);
         return Ok(CommitGraph {
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -47,6 +81,8 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
             is_empty: history.is_empty,
             lane_count: 0,
             has_more: history.has_more,
+            next_cursor: history.next_cursor.clone(),
+            cursor_stale: history.cursor_stale,
             cache_hit: history.cache_hit,
         });
     }
@@ -55,6 +91,7 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
     let mut unique_commits: Vec<&CommitSummary> = Vec::with_capacity(history.commits.len());
     let mut raw_index_by_oid: HashMap<&str, usize> = HashMap::with_capacity(history.commits.len());
     for commit in &history.commits {
+        monitor.check_cancelled()?;
         if !raw_index_by_oid.contains_key(commit.oid.as_str()) {
             let idx = unique_commits.len();
             raw_index_by_oid.insert(commit.oid.as_str(), idx);
@@ -62,8 +99,10 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
         }
     }
 
-    let ordered_indices = normalize_topological_order(&unique_commits, &raw_index_by_oid)?;
+    let ordered_indices = normalize_topological_order(&unique_commits, &raw_index_by_oid, monitor)?;
     let n = ordered_indices.len();
+
+    monitor.report(OperationStage::BuildingGraph, 0, Some(n), true);
 
     let mut row_by_oid: HashMap<&str, usize> = HashMap::with_capacity(n);
     for (row, &orig_idx) in ordered_indices.iter().enumerate() {
@@ -76,6 +115,7 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
     let mut max_lane_used: usize = 0;
 
     for (row, &orig_idx) in ordered_indices.iter().enumerate() {
+        monitor.check_cancelled()?;
         let commit = unique_commits[orig_idx];
 
         let commit_lane = if let Some(primary_lane) = active_lanes.clear_target_row(row) {
@@ -163,38 +203,43 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
         }
 
         active_lanes.trim_trailing_none();
+        monitor.report(
+            OperationStage::BuildingGraph,
+            row + 1,
+            Some(n),
+            row + 1 == n,
+        );
     }
 
-    let nodes: Vec<GraphNode> = ordered_indices
-        .iter()
-        .enumerate()
-        .map(|(row, &orig_idx)| {
-            let commit = unique_commits[orig_idx];
-            let has_missing_parents = commit
-                .parent_oids
-                .iter()
-                .any(|parent_oid| !row_by_oid.contains_key(parent_oid.as_str()));
+    let mut nodes: Vec<GraphNode> = Vec::with_capacity(n);
+    for (row, &orig_idx) in ordered_indices.iter().enumerate() {
+        monitor.check_cancelled()?;
+        let commit = unique_commits[orig_idx];
+        let has_missing_parents = commit
+            .parent_oids
+            .iter()
+            .any(|parent_oid| !row_by_oid.contains_key(parent_oid.as_str()));
 
-            GraphNode {
-                oid: commit.oid.clone(),
-                short_oid: commit.short_oid.clone(),
-                summary: commit.summary.clone(),
-                author_name: commit.author_name.clone(),
-                author_timestamp: commit.author_timestamp,
-                parent_oids: commit.parent_oids.clone(),
-                lane: node_lanes[row],
-                row,
-                is_root: commit.is_root,
-                is_merge: commit.is_merge,
-                has_missing_parents,
-                decorations: commit.decorations.clone(),
-            }
-        })
-        .collect();
+        nodes.push(GraphNode {
+            oid: commit.oid.clone(),
+            short_oid: commit.short_oid.clone(),
+            summary: commit.summary.clone(),
+            author_name: commit.author_name.clone(),
+            author_timestamp: commit.author_timestamp,
+            parent_oids: commit.parent_oids.clone(),
+            lane: node_lanes[row],
+            row,
+            is_root: commit.is_root,
+            is_merge: commit.is_merge,
+            has_missing_parents,
+            decorations: commit.decorations.clone(),
+        });
+    }
 
-    let edges: Vec<GraphEdge> = pending_edges
-        .into_iter()
-        .map(|edge| GraphEdge {
+    let mut edges: Vec<GraphEdge> = Vec::with_capacity(pending_edges.len());
+    for edge in pending_edges {
+        monitor.check_cancelled()?;
+        edges.push(GraphEdge {
             from_oid: nodes[edge.from_row].oid.clone(),
             to_oid: edge.to_oid,
             from_row: edge.from_row,
@@ -205,8 +250,8 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
             parent_index: edge.parent_index,
             is_merge_edge: edge.is_merge_edge,
             is_boundary: edge.is_boundary,
-        })
-        .collect();
+        });
+    }
 
     let mut missing_parent_ids: Vec<String> = Vec::new();
     let mut missing_seen: HashSet<&str> = HashSet::new();
@@ -230,6 +275,8 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
         is_empty: false,
         lane_count,
         has_more: history.has_more,
+        next_cursor: history.next_cursor.clone(),
+        cursor_stale: history.cursor_stale,
         cache_hit: history.cache_hit,
     })
 }
@@ -237,11 +284,13 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
 fn normalize_topological_order(
     commits: &[&CommitSummary],
     index_by_oid: &HashMap<&str, usize>,
+    monitor: &OperationMonitor<'_>,
 ) -> Result<Vec<usize>, CoreError> {
     let n = commits.len();
     let mut already_topological = true;
 
     for (idx, commit) in commits.iter().enumerate() {
+        monitor.check_cancelled()?;
         for parent_oid in &commit.parent_oids {
             if let Some(&parent_idx) = index_by_oid.get(parent_oid.as_str()) {
                 if parent_idx <= idx {
@@ -263,6 +312,7 @@ fn normalize_topological_order(
     let mut visible_parents: Vec<Vec<usize>> = vec![Vec::new(); n];
 
     for (idx, commit) in commits.iter().enumerate() {
+        monitor.check_cancelled()?;
         let mut seen = HashSet::with_capacity(commit.parent_oids.len());
         for parent_oid in &commit.parent_oids {
             if let Some(&parent_idx) = index_by_oid.get(parent_oid.as_str()) {
@@ -282,6 +332,7 @@ fn normalize_topological_order(
 
     let mut ready: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
     for (idx, &count) in remaining_children.iter().enumerate() {
+        monitor.check_cancelled()?;
         if count == 0 {
             ready.push(Reverse(idx));
         }
@@ -289,6 +340,7 @@ fn normalize_topological_order(
 
     let mut ordered = Vec::with_capacity(n);
     while let Some(Reverse(idx)) = ready.pop() {
+        monitor.check_cancelled()?;
         ordered.push(idx);
         for &parent_idx in &visible_parents[idx] {
             remaining_children[parent_idx] -= 1;

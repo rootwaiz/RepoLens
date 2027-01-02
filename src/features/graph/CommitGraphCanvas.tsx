@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,10 +24,12 @@ import {
   clampViewport,
   computeFitViewport,
   computeGraphLayout,
+  computeVisibleRowRange,
   panToNode,
-  sliceVisibleGraph,
+  sliceVisibleGraphRows,
   zoomAtPoint,
   type GraphViewport,
+  type PositionedGraphEdge,
   type PositionedGraphNode,
 } from './layout';
 
@@ -40,9 +43,14 @@ interface CommitGraphCanvasProps {
 
 const DEFAULT_VIEWPORT_SIZE = { width: 760, height: 420 };
 const ZOOM_STEP = 0.2;
+const EMPTY_MATCHING_OIDS: string[] = [];
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+function formatGraphTransform(viewport: GraphViewport): string {
+  return `translate(${round1(viewport.panX)}, ${round1(viewport.panY)}) scale(${viewport.zoom})`;
 }
 
 function decorationStyle(dec: ReferenceDecoration): {
@@ -107,6 +115,296 @@ function buildNodeAriaLabel(node: GraphNode): string {
   return parts.join(', ');
 }
 
+interface GraphLaneGuidesProps {
+  laneCount: number;
+  paddingX: number;
+  laneWidth: number;
+  contentHeight: number;
+}
+
+const GraphLaneGuides = memo(function GraphLaneGuides({
+  laneCount,
+  paddingX,
+  laneWidth,
+  contentHeight,
+}: GraphLaneGuidesProps) {
+  const count = Math.max(1, laneCount);
+  const y2 = contentHeight - 10;
+  return (
+    <g aria-hidden="true">
+      {Array.from({ length: count }, (_, laneIdx) => {
+        const guideX = paddingX + laneIdx * laneWidth;
+        return (
+          <line
+            key={laneIdx}
+            className="graph-lane-guide"
+            x1={guideX}
+            y1={10}
+            x2={guideX}
+            y2={y2}
+            strokeDasharray="2 4"
+          />
+        );
+      })}
+    </g>
+  );
+});
+
+interface GraphEdgeItemProps {
+  item: PositionedGraphEdge;
+  isDimmed: boolean;
+}
+
+const GraphEdgeItem = memo(function GraphEdgeItem({ item, isDimmed }: GraphEdgeItemProps) {
+  return (
+    <g className={isDimmed ? 'graph-edge-group is-dimmed' : 'graph-edge-group'}>
+      <path
+        className="graph-edge-path"
+        d={item.d}
+        fill="none"
+        stroke={item.color}
+        strokeWidth={item.edge.isBoundary ? 1.75 : item.edge.isMergeEdge ? 2 : 2.25}
+        strokeDasharray={item.edge.isBoundary ? '4 4' : undefined}
+        strokeLinecap="round"
+      />
+      {item.edge.isBoundary ? (
+        <circle
+          className="graph-edge-boundary"
+          cx={round1(item.toX)}
+          cy={round1(item.toY)}
+          r={2.5}
+          fill="none"
+          stroke={item.color}
+          strokeWidth={1.5}
+        />
+      ) : null}
+    </g>
+  );
+});
+
+interface GraphEdgeLayerProps {
+  edges: PositionedGraphEdge[];
+  matchingCommitOids: Set<string> | null;
+}
+
+const GraphEdgeLayer = memo(function GraphEdgeLayer({
+  edges,
+  matchingCommitOids,
+}: GraphEdgeLayerProps) {
+  return (
+    <g aria-hidden="true" data-testid="commit-graph-edges">
+      {edges.map((item) => {
+        const isDimmed =
+          matchingCommitOids !== null &&
+          !matchingCommitOids.has(item.edge.fromOid) &&
+          !matchingCommitOids.has(item.edge.toOid);
+        return <GraphEdgeItem key={item.id} item={item} isDimmed={isDimmed} />;
+      })}
+    </g>
+  );
+});
+
+interface GraphNodeRowProps {
+  item: PositionedGraphNode;
+  isSelected: boolean;
+  isMatch: boolean;
+  isFilteredClientSide: boolean;
+  isTabbable: boolean;
+  rowHeight: number;
+  contentWidth: number;
+  nodeRadius: number;
+  labelStartX: number;
+  onActivateNode: (oid: string, checkDrag: boolean) => void;
+  onRegisterOptionRef: (oid: string, el: SVGGElement | null) => void;
+}
+
+const GraphNodeRow = memo(function GraphNodeRow({
+  item,
+  isSelected,
+  isMatch,
+  isFilteredClientSide,
+  isTabbable,
+  rowHeight,
+  contentWidth,
+  nodeRadius,
+  labelStartX,
+  onActivateNode,
+  onRegisterOptionRef,
+}: GraphNodeRowProps) {
+  const { node, x, y, color, labelMetrics } = item;
+  const oid = node.oid;
+
+  const ariaLabel = useMemo(() => buildNodeAriaLabel(node), [node]);
+  const titleText = useMemo(
+    () => `${node.shortOid} — ${node.summary.trim() || '(no commit message)'} (${node.authorName})`,
+    [node],
+  );
+
+  const setOptionRef = useCallback(
+    (el: SVGGElement | null) => {
+      onRegisterOptionRef(oid, el);
+    },
+    [onRegisterOptionRef, oid],
+  );
+
+  const handleClick = useCallback(() => {
+    onActivateNode(oid, true);
+  }, [onActivateNode, oid]);
+
+  const handleKeyDown = useCallback(
+    (e: KeyboardEvent<SVGGElement>) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onActivateNode(oid, false);
+      }
+    },
+    [onActivateNode, oid],
+  );
+
+  const optionClassName = [
+    'graph-node-option',
+    isSelected ? 'is-selected' : '',
+    !isMatch ? 'is-dimmed' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return (
+    <g
+      ref={setOptionRef}
+      className={optionClassName}
+      role="option"
+      aria-selected={isSelected}
+      aria-label={ariaLabel}
+      tabIndex={isTabbable ? 0 : -1}
+      onClick={handleClick}
+      onKeyDown={handleKeyDown}
+    >
+      <title>{titleText}</title>
+
+      {/* Selection & hit target row */}
+      <rect
+        className={isSelected ? 'graph-row-rect is-selected' : 'graph-row-rect'}
+        x={8}
+        y={round1(y - rowHeight * 0.42)}
+        width={contentWidth - 16}
+        height={round1(rowHeight * 0.84)}
+        rx={6}
+      />
+
+      {/* Selection or match halo */}
+      {isSelected ? (
+        <circle className="graph-node-halo" cx={round1(x)} cy={round1(y)} r={10.5} />
+      ) : isFilteredClientSide && isMatch ? (
+        <circle
+          className="graph-node-match-halo"
+          cx={round1(x)}
+          cy={round1(y)}
+          r={9.5}
+          strokeDasharray="2 2"
+        />
+      ) : null}
+
+      {/* Main commit vertex */}
+      {node.isMerge ? (
+        <>
+          <circle
+            className="graph-node-shape"
+            cx={round1(x)}
+            cy={round1(y)}
+            r={6.8}
+            stroke={color}
+            strokeWidth={2.4}
+          />
+          <circle className="graph-node-core" cx={round1(x)} cy={round1(y)} r={2.8} fill={color} />
+        </>
+      ) : node.isRoot ? (
+        <>
+          <rect
+            className="graph-node-shape"
+            x={round1(x - 6)}
+            y={round1(y - 6)}
+            width={12}
+            height={12}
+            rx={3}
+            stroke={color}
+            strokeWidth={2.2}
+          />
+          <circle className="graph-node-core" cx={round1(x)} cy={round1(y)} r={2.4} fill={color} />
+        </>
+      ) : (
+        <circle
+          className={isSelected ? 'graph-node-shape is-selected-simple' : 'graph-node-shape'}
+          cx={round1(x)}
+          cy={round1(y)}
+          r={nodeRadius}
+          color={color}
+          stroke={color}
+          strokeWidth={2.4}
+        />
+      )}
+
+      {/* Visual commit metadata along row */}
+      <g aria-hidden="true">
+        <text className="graph-node-oid" x={labelStartX} y={round1(y + 4)}>
+          {node.shortOid}
+        </text>
+
+        {labelMetrics.pills.map((pill) => {
+          const style = decorationStyle(pill.decoration);
+          return (
+            <g key={pill.decoration.fullName}>
+              <rect
+                className="graph-pill-bg"
+                x={pill.x}
+                y={round1(y - 10)}
+                width={pill.width}
+                height={20}
+                rx={9}
+                fill={style.bg}
+                stroke={style.border}
+                strokeWidth={1}
+              />
+              <text
+                className="graph-pill-text"
+                x={pill.x + 8}
+                y={round1(y + 3.5)}
+                fill={style.text}
+              >
+                {pill.textShown}
+              </text>
+            </g>
+          );
+        })}
+
+        {labelMetrics.extraDecorations > 0 ? (
+          <g>
+            <rect
+              className="graph-extra-bg"
+              x={labelMetrics.extraBadgeX}
+              y={round1(y - 10)}
+              width={labelMetrics.extraBadgeWidth}
+              height={20}
+              rx={9}
+            />
+            <text
+              className="graph-extra-text"
+              x={labelMetrics.extraBadgeX + 6}
+              y={round1(y + 3.5)}
+            >
+              +{labelMetrics.extraDecorations}
+            </text>
+          </g>
+        ) : null}
+
+        <text className="graph-node-summary" x={labelMetrics.summaryStartX} y={round1(y + 4)}>
+          {labelMetrics.summaryText}
+        </text>
+      </g>
+    </g>
+  );
+});
+
 export const CommitGraphCanvas = memo(function CommitGraphCanvas({
   graph,
   selectedCommitOid,
@@ -115,6 +413,7 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
   onSelectCommit,
 }: CommitGraphCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const transformGroupRef = useRef<SVGGElement | null>(null);
   const optionRefs = useRef<Map<string, SVGGElement>>(new Map());
   const dragStateRef = useRef<{
     pointerId: number;
@@ -122,15 +421,40 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
     startY: number;
     startPanX: number;
     startPanY: number;
+    zoom: number;
+    lastPanX: number;
+    lastPanY: number;
     moved: boolean;
   } | null>(null);
   const didDragRef = useRef(false);
   const dragResetTimerRef = useRef<number | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragViewportRef = useRef<GraphViewport | null>(null);
   const pendingFocusOidRef = useRef<string | null>(null);
+  const onSelectCommitRef = useRef(onSelectCommit);
 
   const layout = useMemo(() => computeGraphLayout(graph), [graph]);
 
   const [containerSize, setContainerSize] = useState(DEFAULT_VIEWPORT_SIZE);
+  const layoutRef = useRef(layout);
+  const containerSizeRef = useRef(containerSize);
+
+  useLayoutEffect(() => {
+    onSelectCommitRef.current = onSelectCommit;
+  }, [onSelectCommit]);
+
+  useLayoutEffect(() => {
+    layoutRef.current = layout;
+    containerSizeRef.current = containerSize;
+  }, [layout, containerSize]);
+
+  useLayoutEffect(() => {
+    const el = transformGroupRef.current;
+    const pending = pendingDragViewportRef.current;
+    if (el && pending) {
+      el.setAttribute('transform', formatGraphTransform(pending));
+    }
+  });
   const [viewport, setViewport] = useState<GraphViewport>(() => {
     if (selectedCommitOid) {
       const target = layout.nodeByOid.get(selectedCommitOid);
@@ -199,6 +523,9 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
       if (dragResetTimerRef.current !== null) {
         window.clearTimeout(dragResetTimerRef.current);
       }
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+      }
     };
   }, []);
 
@@ -208,17 +535,44 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
     [viewport, layout, containerSize.width, containerSize.height],
   );
 
-  const visibleSlice = useMemo(
-    () => sliceVisibleGraph(layout, effectiveViewport, containerSize.height, 8),
+  const visibleRowRange = useMemo(
+    () => computeVisibleRowRange(layout, effectiveViewport, containerSize.height, 8),
     [layout, effectiveViewport, containerSize.height],
+  );
+
+  const visibleSlice = useMemo(
+    () => sliceVisibleGraphRows(layout, visibleRowRange.startRow, visibleRowRange.endRow),
+    [layout, visibleRowRange.startRow, visibleRowRange.endRow],
   );
 
   const orderedMatchingOids = useMemo(() => {
     if (!matchingCommitOids) {
-      return [] as string[];
+      return EMPTY_MATCHING_OIDS;
     }
-    return graph.nodes.filter((n) => matchingCommitOids.has(n.oid)).map((n) => n.oid);
+    const result: string[] = [];
+    for (let i = 0; i < graph.nodes.length; i += 1) {
+      const oid = graph.nodes[i]!.oid;
+      if (matchingCommitOids.has(oid)) {
+        result.push(oid);
+      }
+    }
+    return result;
   }, [graph.nodes, matchingCommitOids]);
+
+  const handleActivateNode = useCallback((oid: string, checkDrag: boolean) => {
+    if (checkDrag && didDragRef.current) {
+      return;
+    }
+    onSelectCommitRef.current(oid);
+  }, []);
+
+  const handleRegisterOptionRef = useCallback((oid: string, el: SVGGElement | null) => {
+    if (el) {
+      optionRefs.current.set(oid, el);
+    } else {
+      optionRefs.current.delete(oid);
+    }
+  }, []);
 
   const ensureNodeVisible = useCallback(
     (positioned: PositionedGraphNode) => {
@@ -375,6 +729,11 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
       window.clearTimeout(dragResetTimerRef.current);
       dragResetTimerRef.current = null;
     }
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    pendingDragViewportRef.current = null;
     didDragRef.current = false;
     dragStateRef.current = {
       pointerId: event.pointerId,
@@ -382,6 +741,9 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
       startY: event.clientY,
       startPanX: effectiveViewport.panX,
       startPanY: effectiveViewport.panY,
+      zoom: effectiveViewport.zoom,
+      lastPanX: effectiveViewport.panX,
+      lastPanY: effectiveViewport.panY,
       moved: false,
     };
   }
@@ -407,19 +769,60 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
     if (!drag.moved) {
       return;
     }
-    setViewport((prev) => {
-      const current = clampViewport(prev, layout, containerSize.width, containerSize.height);
-      return clampViewport(
-        {
-          zoom: current.zoom,
-          panX: drag.startPanX + dx,
-          panY: drag.startPanY + dy,
-        },
-        layout,
-        containerSize.width,
-        containerSize.height,
-      );
-    });
+    const clamped = clampViewport(
+      {
+        zoom: drag.zoom,
+        panX: drag.startPanX + dx,
+        panY: drag.startPanY + dy,
+      },
+      layout,
+      containerSize.width,
+      containerSize.height,
+    );
+    drag.lastPanX = clamped.panX;
+    drag.lastPanY = clamped.panY;
+    pendingDragViewportRef.current = clamped;
+
+    if (transformGroupRef.current) {
+      transformGroupRef.current.setAttribute('transform', formatGraphTransform(clamped));
+    }
+
+    if (dragRafRef.current === null && typeof window.requestAnimationFrame === 'function') {
+      dragRafRef.current = window.requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        const pending = pendingDragViewportRef.current;
+        if (!pending) {
+          return;
+        }
+        pendingDragViewportRef.current = null;
+        setViewport((prev) => {
+          const current = clampViewport(
+            prev,
+            layoutRef.current,
+            containerSizeRef.current.width,
+            containerSizeRef.current.height,
+          );
+          const next = clampViewport(
+            {
+              zoom: current.zoom,
+              panX: pending.panX,
+              panY: pending.panY,
+            },
+            layoutRef.current,
+            containerSizeRef.current.width,
+            containerSizeRef.current.height,
+          );
+          if (
+            next.panX === current.panX &&
+            next.panY === current.panY &&
+            next.zoom === current.zoom
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      });
+    }
   }
 
   function handlePointerUp(event: PointerEvent<HTMLDivElement>) {
@@ -435,6 +838,35 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
       }
     }
     if (drag.moved) {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingDragViewportRef.current = null;
+      const finalViewport = clampViewport(
+        {
+          zoom: drag.zoom,
+          panX: drag.lastPanX,
+          panY: drag.lastPanY,
+        },
+        layout,
+        containerSize.width,
+        containerSize.height,
+      );
+      if (transformGroupRef.current) {
+        transformGroupRef.current.setAttribute('transform', formatGraphTransform(finalViewport));
+      }
+      setViewport((prev) => {
+        const current = clampViewport(prev, layout, containerSize.width, containerSize.height);
+        if (
+          current.panX === finalViewport.panX &&
+          current.panY === finalViewport.panY &&
+          current.zoom === finalViewport.zoom
+        ) {
+          return prev;
+        }
+        return finalViewport;
+      });
       dragResetTimerRef.current = window.setTimeout(() => {
         didDragRef.current = false;
         dragResetTimerRef.current = null;
@@ -464,9 +896,13 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
       return;
     }
 
-    const currentIdx = selectedCommitOid
-      ? layout.nodes.findIndex((item) => item.node.oid === selectedCommitOid)
-      : -1;
+    const selectedEntry = selectedCommitOid ? layout.nodeByOid.get(selectedCommitOid) : undefined;
+    const currentIdx =
+      selectedEntry !== undefined
+        ? layout.nodes[selectedEntry.node.row]?.node.oid === selectedCommitOid
+          ? selectedEntry.node.row
+          : layout.nodes.findIndex((item) => item.node.oid === selectedCommitOid)
+        : -1;
 
     let nextIdx: number | null = null;
     if (event.key === 'ArrowDown') {
@@ -647,64 +1083,23 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
             aria-label={`Commit graph showing ${graph.visibleCommitCount} commits across ${graph.laneCount} lanes`}
           >
             <g
+              ref={transformGroupRef}
               data-testid="commit-graph-transform"
-              transform={`translate(${round1(effectiveViewport.panX)}, ${round1(effectiveViewport.panY)}) scale(${effectiveViewport.zoom})`}
+              transform={formatGraphTransform(effectiveViewport)}
             >
               {/* Subtle vertical lane guides */}
-              <g aria-hidden="true">
-                {Array.from({ length: Math.max(1, graph.laneCount) }, (_, laneIdx) => {
-                  const guideX = layout.config.paddingX + laneIdx * layout.config.laneWidth;
-                  return (
-                    <line
-                      key={laneIdx}
-                      className="graph-lane-guide"
-                      x1={guideX}
-                      y1={10}
-                      x2={guideX}
-                      y2={layout.contentHeight - 10}
-                      strokeDasharray="2 4"
-                    />
-                  );
-                })}
-              </g>
+              <GraphLaneGuides
+                laneCount={graph.laneCount}
+                paddingX={layout.config.paddingX}
+                laneWidth={layout.config.laneWidth}
+                contentHeight={layout.contentHeight}
+              />
 
               {/* Edges layer */}
-              <g aria-hidden="true" data-testid="commit-graph-edges">
-                {visibleSlice.edges.map((item) => {
-                  const edgeMatches =
-                    !matchingCommitOids ||
-                    matchingCommitOids.has(item.edge.fromOid) ||
-                    matchingCommitOids.has(item.edge.toOid);
-
-                  return (
-                    <g
-                      key={item.id}
-                      className={edgeMatches ? 'graph-edge-group' : 'graph-edge-group is-dimmed'}
-                    >
-                      <path
-                        className="graph-edge-path"
-                        d={item.d}
-                        fill="none"
-                        stroke={item.color}
-                        strokeWidth={item.edge.isBoundary ? 1.75 : item.edge.isMergeEdge ? 2 : 2.25}
-                        strokeDasharray={item.edge.isBoundary ? '4 4' : undefined}
-                        strokeLinecap="round"
-                      />
-                      {item.edge.isBoundary ? (
-                        <circle
-                          className="graph-edge-boundary"
-                          cx={round1(item.toX)}
-                          cy={round1(item.toY)}
-                          r={2.5}
-                          fill="none"
-                          stroke={item.color}
-                          strokeWidth={1.5}
-                        />
-                      ) : null}
-                    </g>
-                  );
-                })}
-              </g>
+              <GraphEdgeLayer
+                edges={visibleSlice.edges}
+                matchingCommitOids={matchingCommitOids}
+              />
 
               {/* Virtualized nodes & inline commit labels */}
               <g
@@ -712,200 +1107,22 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
                 aria-label="Commit graph nodes"
                 onKeyDown={handleGraphKeyDown}
               >
-                {visibleSlice.nodes.map((item) => {
-                  const { node, x, y, color, labelMetrics } = item;
-                  const isSelected = node.oid === selectedCommitOid;
-                  const isMatch = !matchingCommitOids || matchingCommitOids.has(node.oid);
-                  const optionClassName = [
-                    'graph-node-option',
-                    isSelected ? 'is-selected' : '',
-                    !isMatch ? 'is-dimmed' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ');
-
-                  return (
-                    <g
-                      key={node.oid}
-                      ref={(el) => {
-                        if (el) {
-                          optionRefs.current.set(node.oid, el);
-                        } else {
-                          optionRefs.current.delete(node.oid);
-                        }
-                      }}
-                      className={optionClassName}
-                      role="option"
-                      aria-selected={isSelected}
-                      aria-label={buildNodeAriaLabel(node)}
-                      tabIndex={node.oid === rovingFallbackOid ? 0 : -1}
-                      onClick={() => {
-                        if (!didDragRef.current) {
-                          onSelectCommit(node.oid);
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectCommit(node.oid);
-                        }
-                      }}
-                    >
-                      <title>
-                        {`${node.shortOid} — ${node.summary.trim() || '(no commit message)'} (${node.authorName})`}
-                      </title>
-
-                      {/* Selection & hit target row */}
-                      <rect
-                        className={isSelected ? 'graph-row-rect is-selected' : 'graph-row-rect'}
-                        x={8}
-                        y={round1(y - layout.config.rowHeight * 0.42)}
-                        width={layout.contentWidth - 16}
-                        height={round1(layout.config.rowHeight * 0.84)}
-                        rx={6}
-                      />
-
-                      {/* Selection or match halo */}
-                      {isSelected ? (
-                        <circle
-                          className="graph-node-halo"
-                          cx={round1(x)}
-                          cy={round1(y)}
-                          r={10.5}
-                        />
-                      ) : isFilteredClientSide && isMatch ? (
-                        <circle
-                          className="graph-node-match-halo"
-                          cx={round1(x)}
-                          cy={round1(y)}
-                          r={9.5}
-                          strokeDasharray="2 2"
-                        />
-                      ) : null}
-
-                      {/* Main commit vertex */}
-                      {node.isMerge ? (
-                        <>
-                          <circle
-                            className="graph-node-shape"
-                            cx={round1(x)}
-                            cy={round1(y)}
-                            r={6.8}
-                            stroke={color}
-                            strokeWidth={2.4}
-                          />
-                          <circle
-                            className="graph-node-core"
-                            cx={round1(x)}
-                            cy={round1(y)}
-                            r={2.8}
-                            fill={color}
-                          />
-                        </>
-                      ) : node.isRoot ? (
-                        <>
-                          <rect
-                            className="graph-node-shape"
-                            x={round1(x - 6)}
-                            y={round1(y - 6)}
-                            width={12}
-                            height={12}
-                            rx={3}
-                            stroke={color}
-                            strokeWidth={2.2}
-                          />
-                          <circle
-                            className="graph-node-core"
-                            cx={round1(x)}
-                            cy={round1(y)}
-                            r={2.4}
-                            fill={color}
-                          />
-                        </>
-                      ) : (
-                        <circle
-                          className={
-                            isSelected
-                              ? 'graph-node-shape is-selected-simple'
-                              : 'graph-node-shape'
-                          }
-                          cx={round1(x)}
-                          cy={round1(y)}
-                          r={layout.config.nodeRadius}
-                          color={color}
-                          stroke={color}
-                          strokeWidth={2.4}
-                        />
-                      )}
-
-                      {/* Visual commit metadata along row */}
-                      <g aria-hidden="true">
-                        <text
-                          className="graph-node-oid"
-                          x={layout.labelStartX}
-                          y={round1(y + 4)}
-                        >
-                          {node.shortOid}
-                        </text>
-
-                        {labelMetrics.pills.map((pill) => {
-                          const style = decorationStyle(pill.decoration);
-                          return (
-                            <g key={pill.decoration.fullName}>
-                              <rect
-                                className="graph-pill-bg"
-                                x={pill.x}
-                                y={round1(y - 10)}
-                                width={pill.width}
-                                height={20}
-                                rx={9}
-                                fill={style.bg}
-                                stroke={style.border}
-                                strokeWidth={1}
-                              />
-                              <text
-                                className="graph-pill-text"
-                                x={pill.x + 8}
-                                y={round1(y + 3.5)}
-                                fill={style.text}
-                              >
-                                {pill.textShown}
-                              </text>
-                            </g>
-                          );
-                        })}
-
-                        {labelMetrics.extraDecorations > 0 ? (
-                          <g>
-                            <rect
-                              className="graph-extra-bg"
-                              x={labelMetrics.extraBadgeX}
-                              y={round1(y - 10)}
-                              width={labelMetrics.extraBadgeWidth}
-                              height={20}
-                              rx={9}
-                            />
-                            <text
-                              className="graph-extra-text"
-                              x={labelMetrics.extraBadgeX + 6}
-                              y={round1(y + 3.5)}
-                            >
-                              +{labelMetrics.extraDecorations}
-                            </text>
-                          </g>
-                        ) : null}
-
-                        <text
-                          className="graph-node-summary"
-                          x={labelMetrics.summaryStartX}
-                          y={round1(y + 4)}
-                        >
-                          {labelMetrics.summaryText}
-                        </text>
-                      </g>
-                    </g>
-                  );
-                })}
+                {visibleSlice.nodes.map((item) => (
+                  <GraphNodeRow
+                    key={item.node.oid}
+                    item={item}
+                    isSelected={item.node.oid === selectedCommitOid}
+                    isMatch={!matchingCommitOids || matchingCommitOids.has(item.node.oid)}
+                    isFilteredClientSide={isFilteredClientSide}
+                    isTabbable={item.node.oid === rovingFallbackOid}
+                    rowHeight={layout.config.rowHeight}
+                    contentWidth={layout.contentWidth}
+                    nodeRadius={layout.config.nodeRadius}
+                    labelStartX={layout.labelStartX}
+                    onActivateNode={handleActivateNode}
+                    onRegisterOptionRef={handleRegisterOptionRef}
+                  />
+                ))}
               </g>
             </g>
           </svg>

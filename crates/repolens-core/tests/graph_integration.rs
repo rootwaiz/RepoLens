@@ -620,6 +620,8 @@ fn graph_handles_empty_repository_non_topological_input_and_cycles_safely() {
         offset: 0,
         has_more: false,
         next_offset: None,
+        next_cursor: None,
+        cursor_stale: false,
         cache_hit: None,
     };
 
@@ -760,6 +762,8 @@ fn graph_separates_visible_merge_parent_from_boundary_mainline_and_minimizes_cro
         offset: 0,
         has_more: false,
         next_offset: None,
+        next_cursor: None,
+        cursor_stale: false,
         cache_hit: None,
     };
 
@@ -819,6 +823,8 @@ fn graph_separates_visible_merge_parent_from_boundary_mainline_and_minimizes_cro
         offset: 0,
         has_more: false,
         next_offset: None,
+        next_cursor: None,
+        cursor_stale: false,
         cache_hit: None,
     };
 
@@ -896,6 +902,8 @@ fn graph_handles_2000_parallel_branches_sharing_one_root_commit() {
         offset: 0,
         has_more: false,
         next_offset: None,
+        next_cursor: None,
+        cursor_stale: false,
         cache_hit: None,
     };
 
@@ -987,6 +995,8 @@ fn graph_handles_2000_concurrent_parallel_lanes_with_shared_ancestors() {
         offset: 0,
         has_more: false,
         next_offset: None,
+        next_cursor: None,
+        cursor_stale: false,
         cache_hit: None,
     };
 

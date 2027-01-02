@@ -12,7 +12,9 @@ import {
   Users,
 } from 'lucide-react';
 import { ErrorBanner } from '../../components/ErrorBanner';
+import { OperationProgressReadout } from '../repository/WorkspaceHeader';
 import type {
+  ActiveOperationState,
   ActivityBucket,
   AppError,
   ContributorAnalytics,
@@ -26,8 +28,11 @@ export interface ContributorAnalyticsViewProps {
   analytics: ContributorAnalytics | null;
   isLoading: boolean;
   error: AppError | null;
+  isCancelled?: boolean;
+  operationProgress?: ActiveOperationState | null;
   historyLimit: number;
   onRetry: () => void;
+  onCancel?: () => void;
   cacheStatus?: RepositoryCacheStatus | null;
   onForceRefresh?: () => void;
 }
@@ -635,8 +640,11 @@ export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
   analytics,
   isLoading,
   error,
+  isCancelled = false,
+  operationProgress,
   historyLimit,
   onRetry,
+  onCancel,
   cacheStatus,
   onForceRefresh,
 }: ContributorAnalyticsViewProps) {
@@ -705,6 +713,16 @@ export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
               <span>Force Refresh (Bypass Cache)</span>
             </button>
           ) : null}
+          {isLoading && onCancel ? (
+            <button
+              type="button"
+              className="wv-btn wv-btn-cancel"
+              onClick={onCancel}
+              title="Cancel contributor analytics"
+            >
+              Cancel
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -720,12 +738,46 @@ export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
       ) : null}
 
       {isLoading && !analytics ? (
-        <div className="wv-status-panel" role="status">
+        <div className="wv-status-panel wv-status-progress" role="status">
           <span>Analyzing contributor commits and activity timelines...</span>
+          {operationProgress ? <OperationProgressReadout progress={operationProgress} /> : null}
         </div>
       ) : null}
 
-      {!isLoading && !error && !analytics ? (
+      {isLoading && analytics ? (
+        <div className="wv-status-panel wv-status-progress" aria-live="polite">
+          <span>Refreshing contributor analytics...</span>
+          {operationProgress ? <OperationProgressReadout progress={operationProgress} /> : null}
+        </div>
+      ) : null}
+
+      {!isLoading && !error && isCancelled && !analytics ? (
+        <div className="wv-empty-panel wv-cancelled-panel" role="status">
+          <h3 className="wv-empty-title">Analytics Computation Cancelled</h3>
+          <p className="wv-empty-body">
+            Contributor analytics computation was cancelled before finishing.
+          </p>
+          <div>
+            <button type="button" className="wv-btn" onClick={onRetry}>
+              Retry
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {!isLoading && !error && isCancelled && analytics ? (
+        <div className="wv-banner-warn" role="status">
+          <div className="wv-banner-content">
+            <AlertTriangle size={16} aria-hidden="true" className="wv-banner-icon" />
+            <span>Analytics refresh was cancelled. Showing previously loaded analytics.</span>
+          </div>
+          <button type="button" className="wv-btn wv-btn-compact" onClick={onRetry}>
+            Retry
+          </button>
+        </div>
+      ) : null}
+
+      {!isLoading && !error && !analytics && !isCancelled ? (
         <div className="wv-empty-panel">
           <h3 className="wv-empty-title">Contributor Analytics Unavailable</h3>
           <p className="wv-empty-body">

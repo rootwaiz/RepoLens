@@ -4,6 +4,7 @@
 
 | Version | Supported |
 |---|---|
+| `0.3.x` | Yes |
 | `0.2.x` | Yes |
 | `0.1.x` | Yes |
 
@@ -35,11 +36,13 @@ RepoLens is engineered as a **local-first, read-only desktop application** for i
 - No filesystem write capabilities, shell execution plugins, or unrestricted HTTP plugins are enabled.
 - **`src-tauri/tauri.conf.json`** enforces a restrictive Content Security Policy (CSP) anchored to `default-src 'self'` and local bundle assets (`style-src 'self' 'unsafe-inline'`, local `asset:`/`data:` images and fonts), blocking external script execution and remote origins.
 
-### 4. Path Canonicalization & UUID Session Isolation
+### 4. Path Canonicalization, UUID Session Isolation & Operation Registry
 
 - When opening a repository (`open_repository`), `crates/repolens-core/src/repository/loader.rs` validates that the target path exists and is a directory, discovers the Git repository root via `git2::Repository::discover`, and canonicalizes the path with `canonicalize_clean_path` (stripping Windows `\\?\` and `\\?\UNC\` verbatim prefixes cleanly).
 - `src-tauri/src/state/sessions.rs` (`RepositorySessionRegistry`) maps each opened canonical `PathBuf` to a random UUID v4 session identifier (`Uuid::new_v4()`).
 - All subsequent session-scoped IPC commands (`get_repository_summary`, `get_references`, `get_commit_history`, `get_commit_graph`, `get_commit_detail`, `get_commit_diff`, `compare_references`, `get_contributor_analytics`, `get_cache_status`, `close_repository`), as well as repository-scoped `clear_repository_cache` calls (`clearAll` unset or `false`), accept only the opaque UUID session handle rather than arbitrary filesystem paths, and reject unknown or closed sessions with `ErrorCode::RepositoryNotFound`. (`clear_repository_cache` with `clearAll: true` clears the local SQLite cache store globally and still validates any optionally supplied `sessionId`.)
+- `cancel_repository_operation` cancels active background tasks by `operationId` or `sessionId` (validating the UUID whenever `sessionId` is supplied, and rejecting calls that omit both identifiers with `ErrorCode::InvalidRepository`). Cooperative cancellation propagates via `src-tauri/src/state/operations.rs` (`OperationRegistry` + RAII `OperationGuard`) and `crates/repolens-core/src/progress.rs` (`CancellationFlag`), returning `ErrorCode::OperationCancelled` cleanly without leaking entries or blocking concurrent repository sessions (`spawn_blocking` per task, lock-free across `.await`); `close_repository` cancels all active operations for the closed session.
+- **Cursor Integrity Token (`HistoryCursor`):** The `"rlc1:"` pagination token emitted in `nextCursor` is a local integrity-scoped pagination state bound to `repo_fingerprint` + `scope_hash` (not a security, authentication, or authorization credential). `HistoryCursor::decode` strictly validates the `"rlc1:"` prefix, URL-safe base64 encoding, `version == 1`, and non-empty `fingerprint`/`scopeHash`, while `read_commit_history` automatically invalidates mismatched or stale cursors (`cursorStale: true`) and restarts safely at offset `0`.
 
 ### 5. Bounded Resource Safeguards (DoS / Memory Exhaustion Defense)
 
@@ -61,6 +64,7 @@ Untrusted or massive repositories (e.g., large monorepos, huge binary blobs, or 
   - **Unencrypted local storage**: Cached commit metadata and analytics in `repolens-cache.sqlite3` are stored **unencrypted** on disk and rely on OS user directory permissions for confidentiality.
   - **Zero `.git` writes & no source blob caching**: RepoLens writes zero files inside `.git` or opened repository directories, and raw repository source trees, working-tree files, and file blobs are **not** cached.
   - **Parameterized SQL & diagnostic redaction**: All cache queries use parameterized SQL (`rusqlite::params!`), and status diagnostics (`RepositoryCacheStatus.lastError`) redact database paths, parent directories, environment directory paths, and path-like tokens.
+  - **SQLite transaction & cancellation safety**: Aborted or cancelled indexing runs roll back uncommitted snapshot transactions and record `'cancelled'` (`commit_count = NULL`) in `indexing_runs` rather than `'completed'`, and `cursor_stale` fallback responses are never persisted as normal cached pages.
   - **User control**: Cached snapshots are bounded (`64 MiB` / `128` entries / `16 MiB` max entry) and can be cleared per repository or globally from the UI (`clear_repository_cache`)—triggering live Git recomputation on demand—or by removing `repolens-cache.sqlite3` from the OS cache directory.
 - No telemetry or analytics are transmitted externally.
 
@@ -79,6 +83,6 @@ When submitting a report, please include:
 
 - A clear description of the vulnerability and its potential impact.
 - Step-by-step reproduction instructions (and a minimal synthetic Git repository or test fixture if applicable).
-- Your operating system, architecture, and RepoLens version (`0.2.0` or commit hash).
+- Your operating system, architecture, and RepoLens version (`0.3.0` or commit hash).
 
 We appreciate responsible disclosure and will acknowledge valid reports, work on a fix, and credit reporters (unless anonymity is requested) once a patched release is available.

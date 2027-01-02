@@ -496,6 +496,8 @@ fn merging_paginated_history_preserves_graph_lanes_and_connects_boundary_edges()
         offset: 0,
         has_more: page2.has_more,
         next_offset: page2.next_offset,
+        next_cursor: page2.next_cursor.clone(),
+        cursor_stale: false,
         cache_hit: None,
     };
 
@@ -558,6 +560,8 @@ fn merging_paginated_history_preserves_graph_lanes_and_connects_boundary_edges()
         offset: 0,
         has_more: page4.has_more,
         next_offset: page4.next_offset,
+        next_cursor: page4.next_cursor.clone(),
+        cursor_stale: false,
         cache_hit: None,
     };
 
@@ -598,6 +602,8 @@ fn merging_paginated_history_preserves_graph_lanes_and_connects_boundary_edges()
         offset: 25,
         has_more: false,
         next_offset: None,
+        next_cursor: None,
+        cursor_stale: false,
         cache_hit: Some(true),
     };
     let empty_cached_graph =

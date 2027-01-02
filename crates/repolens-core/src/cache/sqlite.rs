@@ -17,6 +17,7 @@ use crate::models::{
     DEFAULT_HISTORY_LIMIT, DEFAULT_MAX_CACHE_BYTES, DEFAULT_MAX_CACHE_ENTRIES,
     MAX_ANALYTICS_DIFF_COMMITS, MAX_CACHE_ENTRY_BYTES,
 };
+use crate::progress::CancellationFlag;
 use crate::repository::canonicalize_clean_path;
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 2_000;
@@ -39,9 +40,12 @@ const MAX_RUN_ERROR_SUMMARY_CHARS: usize = 512;
 const RUN_STATUS_IN_PROGRESS: &str = "in_progress";
 const RUN_STATUS_COMPLETED: &str = "completed";
 const RUN_STATUS_FAILED: &str = "failed";
+const RUN_STATUS_CANCELLED: &str = "cancelled";
 
 const SUPERSEDED_RUN_SUMMARY: &str =
     "Indexing run was interrupted or superseded before completion; no snapshot was committed.";
+const CANCELLED_RUN_SUMMARY: &str =
+    "Indexing run was cancelled before completion; no snapshot was committed.";
 
 /// Process-local sequence used to keep generated `run_id` values unique.
 static INDEXING_RUN_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -269,6 +273,20 @@ struct PutRequest<'a> {
 pub(super) struct CacheReadOutcome<T> {
     pub value: Option<T>,
     pub had_error: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PutEntryOutcome {
+    Written,
+    SkippedBudget,
+    Cancelled,
+    Error,
+}
+
+#[derive(Debug)]
+enum PutAbort {
+    Cancelled,
+    Sql(rusqlite::Error),
 }
 
 #[derive(Debug)]
@@ -603,7 +621,7 @@ impl SqliteCache {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn put_history(
+    pub(super) fn put_history_with_cancel(
         &self,
         repo_path: &Path,
         repo_name: &str,
@@ -612,7 +630,8 @@ impl SqliteCache {
         options_hash: &str,
         cache_key: &str,
         history: &CommitHistory,
-    ) -> bool {
+        cancel: Option<&CancellationFlag>,
+    ) -> PutEntryOutcome {
         let mut to_store = history.clone();
         to_store.cache_hit = None;
         let payload_json = match serde_json::to_string(&to_store) {
@@ -621,11 +640,11 @@ impl SqliteCache {
                 self.record_error_message(
                     "Failed to serialize commit history payload for SQLite cache.",
                 );
-                return false;
+                return PutEntryOutcome::Error;
             }
         };
 
-        self.put_entry(
+        self.put_entry_with_cancel(
             CacheKind::History,
             repo_path,
             repo_name,
@@ -635,11 +654,12 @@ impl SqliteCache {
             cache_key,
             history.commits.len(),
             &payload_json,
+            cancel,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn put_analytics(
+    pub(super) fn put_analytics_with_cancel(
         &self,
         repo_path: &Path,
         repo_name: &str,
@@ -648,7 +668,8 @@ impl SqliteCache {
         options_hash: &str,
         cache_key: &str,
         analytics: &ContributorAnalytics,
-    ) -> bool {
+        cancel: Option<&CancellationFlag>,
+    ) -> PutEntryOutcome {
         let mut to_store = analytics.clone();
         to_store.cache_hit = None;
         let payload_json = match serde_json::to_string(&to_store) {
@@ -657,11 +678,11 @@ impl SqliteCache {
                 self.record_error_message(
                     "Failed to serialize contributor analytics payload for SQLite cache.",
                 );
-                return false;
+                return PutEntryOutcome::Error;
             }
         };
 
-        self.put_entry(
+        self.put_entry_with_cancel(
             CacheKind::Analytics,
             repo_path,
             repo_name,
@@ -671,7 +692,87 @@ impl SqliteCache {
             cache_key,
             analytics.total_commits_analyzed,
             &payload_json,
+            cancel,
         )
+    }
+
+    /// Best-effort recording of a cancelled indexing run (`status = 'cancelled'`) without
+    /// committing any snapshot payload.
+    pub fn record_cancelled_run(
+        &self,
+        repo_path: &Path,
+        repo_name: &str,
+        kind: &str,
+        fingerprint: &str,
+        error_summary: Option<&str>,
+    ) {
+        let parsed_kind = match kind.trim().to_ascii_lowercase().as_str() {
+            "analytics" => CacheKind::Analytics,
+            _ => CacheKind::History,
+        };
+        let repo_key = compute_repo_key(repo_path);
+        self.record_cancelled_run_with_key(
+            repo_path,
+            repo_name,
+            &repo_key,
+            parsed_kind,
+            fingerprint,
+            error_summary,
+        );
+    }
+
+    pub(super) fn record_cancelled_run_with_key(
+        &self,
+        repo_path: &Path,
+        repo_name: &str,
+        repo_key: &str,
+        kind: CacheKind,
+        fingerprint: &str,
+        error_summary: Option<&str>,
+    ) {
+        let Ok(mut conn) = self.open_rw_and_ensure_schema() else {
+            return;
+        };
+
+        let canonical_path = canonical_repo_path_string(repo_path);
+        let now_secs = unix_timestamp_secs();
+        let run_id = generate_run_id(kind, repo_key, fingerprint);
+        let custom_summary = error_summary.map(str::trim).filter(|s| !s.is_empty());
+        let sanitized_input = match custom_summary {
+            Some(summary) => redact_repo_path_from_summary(repo_path, &canonical_path, summary),
+            None => CANCELLED_RUN_SUMMARY.to_string(),
+        };
+        let bounded_summary: String = sanitize_error_message(&self.db_path, &sanitized_input)
+            .chars()
+            .take(MAX_RUN_ERROR_SUMMARY_CHARS)
+            .collect();
+
+        let _ = (|| -> Result<(), rusqlite::Error> {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "INSERT INTO cache_repositories (repo_key, canonical_path, repo_name, last_fingerprint, last_accessed_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(repo_key) DO NOTHING",
+                params![repo_key, canonical_path, repo_name, fingerprint, now_secs],
+            )?;
+            tx.execute(
+                "INSERT INTO indexing_runs ( \
+                     run_id, repo_key, kind, fingerprint, status, started_at, finished_at, \
+                     commit_count, error_summary \
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, NULL, ?7)",
+                params![
+                    run_id,
+                    repo_key,
+                    kind.as_str(),
+                    fingerprint,
+                    RUN_STATUS_CANCELLED,
+                    now_secs,
+                    bounded_summary,
+                ],
+            )?;
+            enforce_indexing_run_caps(&tx, repo_key, &run_id)?;
+            tx.commit()
+        })();
     }
 
     pub(super) fn record_history_source(&self, repo_key: &str, source: CacheEntrySource) {
@@ -870,6 +971,7 @@ impl SqliteCache {
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn put_entry(
         &self,
@@ -883,6 +985,49 @@ impl SqliteCache {
         commit_count: usize,
         payload_json: &str,
     ) -> bool {
+        matches!(
+            self.put_entry_with_cancel(
+                kind,
+                repo_path,
+                repo_name,
+                repo_key,
+                fingerprint,
+                options_hash,
+                cache_key,
+                commit_count,
+                payload_json,
+                None,
+            ),
+            PutEntryOutcome::Written | PutEntryOutcome::SkippedBudget
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_entry_with_cancel(
+        &self,
+        kind: CacheKind,
+        repo_path: &Path,
+        repo_name: &str,
+        repo_key: &str,
+        fingerprint: &str,
+        options_hash: &str,
+        cache_key: &str,
+        commit_count: usize,
+        payload_json: &str,
+        cancel: Option<&CancellationFlag>,
+    ) -> PutEntryOutcome {
+        if cancel.is_some_and(CancellationFlag::is_cancelled) {
+            self.record_cancelled_run_with_key(
+                repo_path,
+                repo_name,
+                repo_key,
+                kind,
+                fingerprint,
+                None,
+            );
+            return PutEntryOutcome::Cancelled;
+        }
+
         let payload_bytes = payload_json.len();
         if payload_bytes > MAX_CACHE_ENTRY_BYTES
             || self.max_cache_entries == 0
@@ -894,14 +1039,36 @@ impl SqliteCache {
                     let _ = prune_stale_for_repo(&mut conn, repo_key, fingerprint);
                 }
             }
-            return true;
+            if cancel.is_some_and(CancellationFlag::is_cancelled) {
+                self.record_cancelled_run_with_key(
+                    repo_path,
+                    repo_name,
+                    repo_key,
+                    kind,
+                    fingerprint,
+                    None,
+                );
+                return PutEntryOutcome::Cancelled;
+            }
+            return PutEntryOutcome::SkippedBudget;
         }
 
         let mut conn = match self.open_rw_and_ensure_schema() {
             Ok(conn) => conn,
             Err(err) => {
                 self.record_error_message(err.message());
-                return false;
+                if cancel.is_some_and(CancellationFlag::is_cancelled) {
+                    self.record_cancelled_run_with_key(
+                        repo_path,
+                        repo_name,
+                        repo_key,
+                        kind,
+                        fingerprint,
+                        None,
+                    );
+                    return PutEntryOutcome::Cancelled;
+                }
+                return PutEntryOutcome::Error;
             }
         };
 
@@ -926,35 +1093,71 @@ impl SqliteCache {
             now_secs,
         };
 
-        match self.attempt_put(&mut conn, &request) {
-            Ok(()) => true,
-            Err(err) => {
+        match self.attempt_put(&mut conn, &request, cancel) {
+            Ok(()) => PutEntryOutcome::Written,
+            Err(PutAbort::Cancelled) => PutEntryOutcome::Cancelled,
+            Err(PutAbort::Sql(err)) => {
                 let classified = classify_rusqlite_error(&self.db_path, &err);
                 self.record_error_message(classified.message());
                 drop(conn);
                 if classified.is_corrupt() && self.quarantine_corrupt_db() {
                     if let Ok(mut healed) = self.open_rw_and_ensure_schema() {
-                        let _ = self.attempt_put(&mut healed, &request);
+                        match self.attempt_put(&mut healed, &request, cancel) {
+                            Ok(()) => return PutEntryOutcome::Written,
+                            Err(PutAbort::Cancelled) => return PutEntryOutcome::Cancelled,
+                            Err(PutAbort::Sql(retry_err)) => {
+                                let retry_classified =
+                                    classify_rusqlite_error(&self.db_path, &retry_err);
+                                self.record_error_message(retry_classified.message());
+                            }
+                        }
                     }
                 }
-                false
+                if cancel.is_some_and(CancellationFlag::is_cancelled) {
+                    self.record_cancelled_run_with_key(
+                        repo_path,
+                        repo_name,
+                        repo_key,
+                        kind,
+                        fingerprint,
+                        None,
+                    );
+                    return PutEntryOutcome::Cancelled;
+                }
+                PutEntryOutcome::Error
             }
         }
     }
 
     /// Records an `in_progress` indexing run, then atomically writes the snapshot and
-    /// finalizes the run as `completed`. On a non-corrupt failure the run is marked
-    /// `failed` (best effort) so the aborted attempt never looks like a completed cache.
+    /// finalizes the run as `completed`. On cancellation or non-corrupt failure the run is
+    /// marked `cancelled` / `failed` (best effort) so the aborted attempt never commits or
+    /// looks like a completed cache.
     fn attempt_put(
         &self,
         conn: &mut Connection,
         request: &PutRequest<'_>,
-    ) -> Result<(), rusqlite::Error> {
-        begin_indexing_run(conn, request)?;
+        cancel: Option<&CancellationFlag>,
+    ) -> Result<(), PutAbort> {
+        begin_indexing_run(conn, request).map_err(PutAbort::Sql)?;
 
-        match self.execute_put_transaction(conn, request) {
+        if cancel.is_some_and(CancellationFlag::is_cancelled) {
+            let now = unix_timestamp_secs();
+            let _ = mark_indexing_run_cancelled(conn, request.run_id, now, CANCELLED_RUN_SUMMARY);
+            let _ = delete_orphan_repositories(conn, now);
+            return Err(PutAbort::Cancelled);
+        }
+
+        match self.execute_put_transaction(conn, request, cancel) {
             Ok(()) => Ok(()),
-            Err(err) => {
+            Err(PutAbort::Cancelled) => {
+                let now = unix_timestamp_secs();
+                let _ =
+                    mark_indexing_run_cancelled(conn, request.run_id, now, CANCELLED_RUN_SUMMARY);
+                let _ = delete_orphan_repositories(conn, now);
+                Err(PutAbort::Cancelled)
+            }
+            Err(PutAbort::Sql(err)) => {
                 let classified = classify_rusqlite_error(&self.db_path, &err);
                 if !classified.is_corrupt() {
                     let summary = sanitize_error_message(&self.db_path, classified.message());
@@ -965,7 +1168,7 @@ impl SqliteCache {
                         &summary,
                     );
                 }
-                Err(err)
+                Err(PutAbort::Sql(err))
             }
         }
     }
@@ -974,7 +1177,8 @@ impl SqliteCache {
         &self,
         conn: &mut Connection,
         request: &PutRequest<'_>,
-    ) -> Result<(), rusqlite::Error> {
+        cancel: Option<&CancellationFlag>,
+    ) -> Result<(), PutAbort> {
         let PutRequest {
             kind,
             repo_key,
@@ -990,20 +1194,25 @@ impl SqliteCache {
             now_secs,
         } = *request;
 
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(PutAbort::Sql)?;
 
         tx.execute(
             "DELETE FROM history_cache WHERE repo_key = ?1 AND fingerprint != ?2",
             params![repo_key, fingerprint],
-        )?;
+        )
+        .map_err(PutAbort::Sql)?;
         tx.execute(
             "DELETE FROM analytics_cache WHERE repo_key = ?1 AND fingerprint != ?2",
             params![repo_key, fingerprint],
-        )?;
+        )
+        .map_err(PutAbort::Sql)?;
         tx.execute(
             "DELETE FROM indexing_runs WHERE repo_key = ?1 AND fingerprint != ?2",
             params![repo_key, fingerprint],
-        )?;
+        )
+        .map_err(PutAbort::Sql)?;
 
         tx.execute(
             "INSERT INTO cache_repositories (repo_key, canonical_path, repo_name, last_fingerprint, last_accessed_at) \
@@ -1014,7 +1223,8 @@ impl SqliteCache {
                  last_fingerprint = excluded.last_fingerprint, \
                  last_accessed_at = excluded.last_accessed_at",
             params![repo_key, canonical_path, repo_name, fingerprint, now_secs],
-        )?;
+        )
+        .map_err(PutAbort::Sql)?;
 
         let upsert_sql = match kind {
             CacheKind::History => {
@@ -1062,9 +1272,11 @@ impl SqliteCache {
                 now_secs,
                 now_secs,
             ],
-        )?;
+        )
+        .map_err(PutAbort::Sql)?;
 
-        enforce_lru_budgets(&tx, self.max_cache_entries, self.max_cache_bytes)?;
+        enforce_lru_budgets(&tx, self.max_cache_entries, self.max_cache_bytes)
+            .map_err(PutAbort::Sql)?;
 
         // Interrupted or concurrently superseded runs for the same snapshot identity never
         // stay `in_progress` once a snapshot for that identity has been committed.
@@ -1081,7 +1293,8 @@ impl SqliteCache {
                 RUN_STATUS_IN_PROGRESS,
                 run_id,
             ],
-        )?;
+        )
+        .map_err(PutAbort::Sql)?;
 
         // Upsert (not UPDATE) so the run is recorded even if a concurrent cleanup removed
         // the `in_progress` marker between `begin_indexing_run` and this transaction.
@@ -1104,12 +1317,18 @@ impl SqliteCache {
                 now_secs,
                 commit_count_i64,
             ],
-        )?;
+        )
+        .map_err(PutAbort::Sql)?;
 
-        enforce_indexing_run_caps(&tx, repo_key, run_id)?;
-        delete_orphan_repositories(&tx, now_secs)?;
+        enforce_indexing_run_caps(&tx, repo_key, run_id).map_err(PutAbort::Sql)?;
+        delete_orphan_repositories(&tx, now_secs).map_err(PutAbort::Sql)?;
 
-        tx.commit()?;
+        if cancel.is_some_and(CancellationFlag::is_cancelled) {
+            drop(tx);
+            return Err(PutAbort::Cancelled);
+        }
+
+        tx.commit().map_err(PutAbort::Sql)?;
         Ok(())
     }
 
@@ -1775,6 +1994,30 @@ fn mark_indexing_run_failed(
     )
 }
 
+/// Best-effort: marks an aborted run as `cancelled` with `commit_count = NULL` and a bounded summary.
+fn mark_indexing_run_cancelled(
+    conn: &Connection,
+    run_id: &str,
+    finished_at: i64,
+    error_summary: &str,
+) -> Result<usize, rusqlite::Error> {
+    let bounded: String = error_summary
+        .chars()
+        .take(MAX_RUN_ERROR_SUMMARY_CHARS)
+        .collect();
+    conn.execute(
+        "UPDATE indexing_runs SET status = ?1, finished_at = ?2, commit_count = NULL, error_summary = ?3 \
+         WHERE run_id = ?4 AND status != ?5",
+        params![
+            RUN_STATUS_CANCELLED,
+            finished_at,
+            bounded,
+            run_id,
+            RUN_STATUS_COMPLETED
+        ],
+    )
+}
+
 /// Keeps `indexing_runs` bounded per repository and globally (never removing `keep_run_id`).
 fn enforce_indexing_run_caps(
     conn: &Connection,
@@ -1799,9 +2042,9 @@ fn enforce_indexing_run_caps(
     Ok(())
 }
 
-/// Removes repository rows without cached snapshots. Rows with a `failed` run or a recent
-/// `in_progress` run are retained so diagnostics stay inspectable and concurrent writers are
-/// not disturbed; `enforce_indexing_run_caps` bounds how long such rows can linger.
+/// Removes repository rows without cached snapshots. Rows with a `failed`/`cancelled` run
+/// or a recent `in_progress` run are retained so diagnostics stay inspectable and concurrent
+/// writers are not disturbed; `enforce_indexing_run_caps` bounds how long such rows can linger.
 fn delete_orphan_repositories(conn: &Connection, now_secs: i64) -> Result<(), rusqlite::Error> {
     let stale_cutoff = now_secs.saturating_sub(STALE_INDEXING_RUN_SECS);
     conn.execute(
@@ -1812,9 +2055,14 @@ fn delete_orphan_repositories(conn: &Connection, now_secs: i64) -> Result<(), ru
              SELECT 1 FROM analytics_cache a WHERE a.repo_key = cache_repositories.repo_key \
          ) AND NOT EXISTS ( \
              SELECT 1 FROM indexing_runs r WHERE r.repo_key = cache_repositories.repo_key \
-             AND (r.status = ?1 OR (r.status = ?2 AND r.started_at >= ?3)) \
+             AND (r.status IN (?1, ?2) OR (r.status = ?3 AND r.started_at >= ?4)) \
          )",
-        params![RUN_STATUS_FAILED, RUN_STATUS_IN_PROGRESS, stale_cutoff],
+        params![
+            RUN_STATUS_FAILED,
+            RUN_STATUS_CANCELLED,
+            RUN_STATUS_IN_PROGRESS,
+            stale_cutoff
+        ],
     )?;
     // Explicit cleanup in case foreign key enforcement is unavailable on this connection.
     conn.execute(
@@ -2103,12 +2351,21 @@ pub(super) fn compute_repo_key(repo_path: &Path) -> String {
 
 pub(super) fn compute_history_options_hash(options: &HistoryOptions) -> String {
     let limit = options.limit.unwrap_or(DEFAULT_HISTORY_LIMIT);
-    let offset = options.offset.unwrap_or(0);
     let ref_filter = options
         .reference_filter
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let cursor = options
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let offset = if cursor.is_some() {
+        0
+    } else {
+        options.offset.unwrap_or(0)
+    };
 
     let mut hasher = Sha256::new();
     hasher.update_u32(CACHE_SCHEMA_VERSION);
@@ -2120,6 +2377,10 @@ pub(super) fn compute_history_options_hash(options: &HistoryOptions) -> String {
     hasher.update_bool(ref_filter.is_some());
     if let Some(rf) = ref_filter {
         hasher.update_str(rf);
+    }
+    if let Some(c) = cursor {
+        hasher.update_str("cursor");
+        hasher.update_str(c);
     }
     // `bypass_cache` is deliberately excluded so bypass refreshes the normal cache key.
     hasher.finalize_hex()
@@ -2338,19 +2599,54 @@ fn sanitize_error_message(db_path: &Path, raw: &str) -> String {
     redact_path_tokens(&sanitized)
 }
 
+fn redact_repo_path_from_summary(repo_path: &Path, canonical_path: &str, raw: &str) -> String {
+    let mut out = raw.to_string();
+    let repo_str = repo_path.to_string_lossy();
+    let mut candidates: Vec<&str> = Vec::with_capacity(2);
+    if !repo_str.is_empty() {
+        candidates.push(repo_str.as_ref());
+    }
+    if !canonical_path.is_empty() && canonical_path != repo_str.as_ref() {
+        candidates.push(canonical_path);
+    }
+    candidates.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for candidate in candidates {
+        let has_separator = candidate.contains('/') || candidate.contains('\\');
+        if candidate.len() >= 3 || (has_separator && candidate.len() >= 2) {
+            out = out.replace(candidate, "<repo-path>");
+        }
+    }
+    out
+}
+
 fn redact_path_tokens(input: &str) -> String {
     let mut out = Vec::new();
     for token in input.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        let looks_like_windows_path = token.len() >= 3
-            && token.as_bytes()[0].is_ascii_alphabetic()
-            && token.as_bytes()[1] == b':'
-            && (token.as_bytes()[2] == b'\\' || token.as_bytes()[2] == b'/');
+        let stripped = token.trim_matches(|c| {
+            matches!(
+                c,
+                '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';'
+            )
+        });
+        let bytes = stripped.as_bytes();
+        let lower = stripped.to_ascii_lowercase();
+        let looks_like_windows_path = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/');
+        let looks_like_unc_path = stripped
+            .strip_prefix(r"\\")
+            .and_then(|rest| rest.split_once('\\'))
+            .is_some_and(|(server, share)| !server.is_empty() && !share.is_empty());
         let looks_like_unix_home = lower.starts_with("/users/")
             || lower.starts_with("/home/")
             || lower.starts_with("/var/")
             || lower.starts_with("/tmp/");
-        if looks_like_windows_path || looks_like_unix_home || token.contains(r"\\?\") {
+        if looks_like_windows_path
+            || looks_like_unc_path
+            || looks_like_unix_home
+            || stripped.contains(r"\\?\")
+        {
             out.push("<path>");
         } else {
             out.push(token);
@@ -2421,6 +2717,33 @@ mod tests {
             compute_history_options_hash(&c)
         );
 
+        let d_empty_cursor = HistoryOptions {
+            cursor: Some("   ".to_string()),
+            ..HistoryOptions::default()
+        };
+        assert_eq!(
+            compute_history_options_hash(&a),
+            compute_history_options_hash(&d_empty_cursor)
+        );
+
+        let e_with_cursor = HistoryOptions {
+            cursor: Some("rlc1:abc".to_string()),
+            ..HistoryOptions::default()
+        };
+        assert_ne!(
+            compute_history_options_hash(&a),
+            compute_history_options_hash(&e_with_cursor)
+        );
+        let f_cursor_with_offset = HistoryOptions {
+            offset: Some(123),
+            cursor: Some("  rlc1:abc  ".to_string()),
+            ..HistoryOptions::default()
+        };
+        assert_eq!(
+            compute_history_options_hash(&e_with_cursor),
+            compute_history_options_hash(&f_cursor_with_offset)
+        );
+
         let aa = AnalyticsOptions::default();
         let ab = AnalyticsOptions {
             limit: None,
@@ -2455,6 +2778,244 @@ mod tests {
         assert!(!sanitized.contains("Alice"));
         assert!(!sanitized.contains("cache.sqlite"));
         assert!(!sanitized.contains("/home/alice"));
+
+        let quoted_and_unc = concat!(
+            r#"failed at "'C:\Secret\Repo'", ('D:/Other/Path'); [`E:\Build`], "#,
+            r#"<\\?\F:\Ext\Repo> \\fileserver\shares\repo "\\nas01\team\repo" "#,
+            r#""/users/alice/x" '/home/bob/y' (/var/log/z) [/tmp/work]"#
+        );
+        let redacted = redact_path_tokens(quoted_and_unc);
+        for sensitive in [
+            "Secret",
+            "Other",
+            "Build",
+            "Ext",
+            "fileserver",
+            "nas01",
+            "alice",
+            "bob",
+            "/var/",
+            "/tmp/",
+        ] {
+            assert!(
+                !redacted.contains(sensitive),
+                "expected `{sensitive}` to be redacted in `{redacted}`"
+            );
+        }
+        assert!(redacted.contains("<path>"));
+    }
+
+    #[test]
+    fn mark_indexing_run_cancelled_updates_superseded_but_not_completed() {
+        let temp_dir = tempfile::TempDir::new().expect("tempdir");
+        let db_path = temp_dir.path().join("race.sqlite");
+        let cache = SqliteCache::new(&db_path);
+        let mut conn = cache.open_rw_and_ensure_schema().expect("open");
+
+        let req_a = PutRequest {
+            kind: CacheKind::History,
+            repo_key: "rk",
+            canonical_path: "/repo",
+            repo_name: "repo",
+            fingerprint: "fp1",
+            options_hash: "opt1",
+            cache_key: "ck1",
+            commit_count_i64: 10,
+            payload_json: "{}",
+            payload_bytes_i64: 2,
+            run_id: "run-a",
+            now_secs: 100,
+        };
+        let req_b = PutRequest {
+            run_id: "run-b",
+            now_secs: 101,
+            ..req_a
+        };
+
+        begin_indexing_run(&mut conn, &req_a).expect("begin a");
+        begin_indexing_run(&mut conn, &req_b).expect("begin b");
+
+        // Winning run B supersedes run A to 'failed' inside execute_put_transaction.
+        cache
+            .execute_put_transaction(&mut conn, &req_b, None)
+            .expect("commit b");
+
+        let status_a_before: String = conn
+            .query_row(
+                "SELECT status FROM indexing_runs WHERE run_id = 'run-a'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("status a before");
+        assert_eq!(status_a_before, RUN_STATUS_FAILED);
+
+        // Superseded run A subsequently records cancellation cleanly.
+        let updated_a = mark_indexing_run_cancelled(&conn, "run-a", 102, CANCELLED_RUN_SUMMARY)
+            .expect("mark a");
+        assert_eq!(updated_a, 1);
+        let status_a_after: String = conn
+            .query_row(
+                "SELECT status FROM indexing_runs WHERE run_id = 'run-a'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("status a after");
+        assert_eq!(status_a_after, RUN_STATUS_CANCELLED);
+
+        // Completed run B is never overwritten.
+        let updated_b = mark_indexing_run_cancelled(&conn, "run-b", 103, CANCELLED_RUN_SUMMARY)
+            .expect("mark b");
+        assert_eq!(updated_b, 0);
+        let status_b_after: String = conn
+            .query_row(
+                "SELECT status FROM indexing_runs WHERE run_id = 'run-b'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("status b after");
+        assert_eq!(status_b_after, RUN_STATUS_COMPLETED);
+    }
+
+    #[test]
+    fn put_entry_with_cancel_corrupt_heal_propagates_cancel_and_written() {
+        let temp_dir = tempfile::TempDir::new().expect("tempdir");
+        let repo_path = temp_dir.path().join("repo");
+
+        // 1. Corrupt `history_cache` rootpage so `open_rw_and_ensure_schema` passes but
+        //    `attempt_put` hits `DatabaseCorrupt`, heals via quarantine, and returns `Written`.
+        let db_ok = temp_dir.path().join("heal-ok.sqlite");
+        let cache_ok = SqliteCache::new(&db_ok);
+        assert_eq!(
+            cache_ok.put_entry_with_cancel(
+                CacheKind::History,
+                &repo_path,
+                "repo",
+                "rk",
+                "fp",
+                "oh",
+                "ck",
+                1,
+                "{}",
+                None,
+            ),
+            PutEntryOutcome::Written
+        );
+        let (rootpage, page_size): (usize, usize) = {
+            let conn = cache_ok.open_rw_and_ensure_schema().expect("open");
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .expect("checkpoint");
+            let rootpage: i64 = conn
+                .query_row(
+                    "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'history_cache'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("rootpage");
+            let page_size: i64 = conn
+                .query_row("PRAGMA page_size", [], |row| row.get(0))
+                .expect("page_size");
+            (
+                usize::try_from(rootpage).expect("rootpage usize"),
+                usize::try_from(page_size).expect("page_size usize"),
+            )
+        };
+        let mut bytes = std::fs::read(&db_ok).expect("read sqlite bytes");
+        let corrupt_offset = (rootpage - 1) * page_size;
+        bytes[corrupt_offset] = 0xff;
+        std::fs::write(&db_ok, &bytes).expect("write corrupt rootpage");
+
+        let out_ok = cache_ok.put_entry_with_cancel(
+            CacheKind::History,
+            &repo_path,
+            "repo",
+            "rk",
+            "fp",
+            "oh",
+            "ck2",
+            2,
+            "{}",
+            None,
+        );
+        assert_eq!(out_ok, PutEntryOutcome::Written);
+        let quarantined = std::fs::read_dir(temp_dir.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("heal-ok.sqlite.corrupt-")
+            });
+        assert!(quarantined, "expected mid-put corrupt DB to be quarantined");
+
+        // 2. Direct `attempt_put` on healed DB with cancelled flag returns `Err(PutAbort::Cancelled)`
+        //    and records `cancelled` run.
+        let db_cancel = temp_dir.path().join("heal-cancel.sqlite");
+        let cache_cancel = SqliteCache::new(&db_cancel);
+        let mut healed = cache_cancel
+            .open_rw_and_ensure_schema()
+            .expect("init healed");
+        let flag = CancellationFlag::new();
+        flag.cancel();
+        let req = PutRequest {
+            kind: CacheKind::History,
+            repo_key: "rk",
+            canonical_path: "/repo",
+            repo_name: "repo",
+            fingerprint: "fp",
+            options_hash: "oh",
+            cache_key: "ck",
+            commit_count_i64: 1,
+            payload_json: "{}",
+            payload_bytes_i64: 2,
+            run_id: "run-heal-cancel",
+            now_secs: 100,
+        };
+        assert!(matches!(
+            cache_cancel.attempt_put(&mut healed, &req, Some(&flag)),
+            Err(PutAbort::Cancelled)
+        ));
+        let status: String = healed
+            .query_row(
+                "SELECT status FROM indexing_runs WHERE run_id = 'run-heal-cancel'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("status");
+        assert_eq!(status, RUN_STATUS_CANCELLED);
+
+        // 3. `SkippedBudget` & `open_rw_and_ensure_schema` error return `Cancelled` when cancelled.
+        let db_budget = temp_dir.path().join("budget.sqlite");
+        let cache_budget = SqliteCache::with_limits(&db_budget, 4, 4);
+        let out_budget = cache_budget.put_entry_with_cancel(
+            CacheKind::History,
+            &repo_path,
+            "repo",
+            "rk",
+            "fp",
+            "oh",
+            "ck",
+            1,
+            "{\"long\":\"payload\"}",
+            Some(&flag),
+        );
+        assert_eq!(out_budget, PutEntryOutcome::Cancelled);
+
+        let blocker = temp_dir.path().join("blocker.txt");
+        std::fs::write(&blocker, b"blocker").expect("write blocker");
+        let blocked_cache = SqliteCache::new(blocker.join("blocked.sqlite"));
+        let out_blocked = blocked_cache.put_entry_with_cancel(
+            CacheKind::History,
+            &repo_path,
+            "repo",
+            "rk",
+            "fp",
+            "oh",
+            "ck",
+            1,
+            "{}",
+            Some(&flag),
+        );
+        assert_eq!(out_blocked, PutEntryOutcome::Cancelled);
     }
 
     #[test]

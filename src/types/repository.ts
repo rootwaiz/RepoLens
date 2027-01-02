@@ -8,7 +8,41 @@ export type ErrorCode =
   | 'DiffUnavailable'
   | 'HistoryLimitReached'
   | 'UnsupportedRepositoryState'
+  | 'OperationCancelled'
   | 'InternalError';
+
+export type OperationStage =
+  | 'discoveringReferences'
+  | 'traversingHistory'
+  | 'buildingGraph'
+  | 'computingAnalytics'
+  | 'diffingCommits'
+  | 'readingCache'
+  | 'writingCache';
+
+export interface OperationProgressEvent {
+  sessionId: string;
+  operationId: string;
+  operation: string;
+  stage: OperationStage;
+  processed: number;
+  total: number | null;
+  elapsedMs: number;
+}
+
+export interface ActiveOperationState {
+  operationId: string;
+  operation: string;
+  stage: OperationStage | null;
+  processed: number;
+  total: number | null;
+  elapsedMs: number;
+}
+
+export interface CancelOperationResult {
+  cancelled: boolean;
+  cancelledCount: number;
+}
 
 export interface AppError {
   code: ErrorCode;
@@ -79,6 +113,7 @@ export interface CommitSummary {
 export interface HistoryOptions {
   limit?: number;
   offset?: number;
+  cursor?: string | null;
   includeRemoteBranches: boolean;
   includeTags: boolean;
   referenceFilter?: string | null;
@@ -93,6 +128,8 @@ export interface CommitHistory {
   offset?: number;
   hasMore?: boolean;
   nextOffset?: number | null;
+  nextCursor?: string | null;
+  cursorStale?: boolean;
   cacheHit?: boolean | null;
   missingParentIds: string[];
   isEmpty: boolean;
@@ -135,6 +172,8 @@ export interface CommitGraph {
   historyTruncated: boolean;
   historyLimit: number;
   hasMore?: boolean;
+  nextCursor?: string | null;
+  cursorStale?: boolean;
   cacheHit?: boolean | null;
   missingParentIds: string[];
   isEmpty: boolean;

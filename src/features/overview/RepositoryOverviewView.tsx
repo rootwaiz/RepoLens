@@ -19,7 +19,9 @@ import {
 import { APP_VERSION } from '../../app/version';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { HeadBadge } from '../../components/StatusBadge';
+import { OperationProgressReadout } from '../repository/WorkspaceHeader';
 import type {
+  ActiveOperationState,
   AppError,
   CacheEntrySource,
   ContributorAnalytics,
@@ -36,8 +38,11 @@ export interface RepositoryOverviewViewProps {
   analytics: ContributorAnalytics | null;
   isLoading: boolean;
   error: AppError | null;
+  isCancelled?: boolean;
+  operationProgress?: ActiveOperationState | null;
   historyLimit?: number;
   onRetry: () => void;
+  onCancel?: () => void;
   onNavigateView: (view: 'history' | 'compare' | 'analytics') => void;
   cacheStatus?: RepositoryCacheStatus | null;
   isClearingCache?: boolean;
@@ -412,8 +417,11 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
   analytics,
   isLoading,
   error,
+  isCancelled = false,
+  operationProgress,
   historyLimit,
   onRetry,
+  onCancel,
   onNavigateView,
   cacheStatus,
   isClearingCache = false,
@@ -573,7 +581,9 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
                 : 'Unique authors'
               : isLoading
                 ? 'Loading analytics'
-                : 'Analytics unavailable'}
+                : isCancelled
+                  ? 'Analytics cancelled'
+                  : 'Analytics unavailable'}
           </span>
         </div>
 
@@ -588,7 +598,13 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
           </span>
           <span className="wv-kpi-meta">
             <Activity size={12} aria-hidden="true" />{' '}
-            {analytics ? 'Commit activity days' : isLoading ? 'Loading analytics' : 'Unavailable'}
+            {analytics
+              ? 'Commit activity days'
+              : isLoading
+                ? 'Loading analytics'
+                : isCancelled
+                  ? 'Cancelled'
+                  : 'Unavailable'}
           </span>
         </div>
       </div>
@@ -605,8 +621,76 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
       ) : null}
 
       {isLoading && !analytics ? (
-        <div className="wv-status-panel" role="status">
+        <div className="wv-status-panel wv-status-progress" role="status">
           <span>Loading repository overview analytics...</span>
+          {operationProgress || onCancel ? (
+            <div className="wv-actions">
+              {operationProgress ? (
+                <OperationProgressReadout progress={operationProgress} />
+              ) : null}
+              {onCancel ? (
+                <button
+                  type="button"
+                  className="wv-btn wv-btn-cancel"
+                  onClick={onCancel}
+                  aria-label="Cancel overview analytics"
+                  title="Cancel overview analytics"
+                >
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {isLoading && analytics ? (
+        <div className="wv-status-panel wv-status-progress" aria-live="polite">
+          <span>Refreshing repository overview analytics...</span>
+          {operationProgress || onCancel ? (
+            <div className="wv-actions">
+              {operationProgress ? (
+                <OperationProgressReadout progress={operationProgress} />
+              ) : null}
+              {onCancel ? (
+                <button
+                  type="button"
+                  className="wv-btn wv-btn-cancel"
+                  onClick={onCancel}
+                  aria-label="Cancel overview analytics"
+                  title="Cancel overview analytics"
+                >
+                  Cancel
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!isLoading && !error && isCancelled && !analytics ? (
+        <div className="wv-empty-panel wv-cancelled-panel" role="status">
+          <h3 className="wv-empty-title">Analytics Computation Cancelled</h3>
+          <p className="wv-empty-body">
+            Overview analytics computation was cancelled before finishing.
+          </p>
+          <div>
+            <button type="button" className="wv-btn" onClick={onRetry}>
+              Retry
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {!isLoading && !error && isCancelled && analytics ? (
+        <div className="wv-banner-warn" role="status">
+          <div className="wv-banner-content">
+            <AlertTriangle size={16} aria-hidden="true" className="wv-banner-icon" />
+            <span>Analytics refresh was cancelled. Showing previously loaded analytics.</span>
+          </div>
+          <button type="button" className="wv-btn wv-btn-compact" onClick={onRetry}>
+            Retry
+          </button>
         </div>
       ) : null}
 
@@ -731,7 +815,9 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
             <p className="wv-panel-meta wv-panel-empty">
               {isLoading
                 ? 'Calculating top contributors...'
-                : 'Contributor breakdown unavailable.'}
+                : isCancelled
+                  ? 'Analytics computation was cancelled.'
+                  : 'Contributor breakdown unavailable.'}
             </p>
           ) : topContributors.length === 0 ? (
             <p className="wv-panel-meta wv-panel-empty">

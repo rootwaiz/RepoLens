@@ -1,23 +1,14 @@
 use repolens_core::{
-    compute_commit_diff, compute_contributor_analytics, compute_contributor_analytics_cached,
-    inspect_commit_detail, open_repository_at, AnalyticsOptions, CommitDetail, CommitDiff,
-    CompareOptions, ContributorAnalytics, CoreError, DiffOptions, ErrorCode, OpenedRepository,
-    ReferenceComparison,
+    compute_commit_diff, compute_contributor_analytics_cached_with_control,
+    compute_contributor_analytics_with_control, inspect_commit_detail, open_repository_at,
+    AnalyticsOptions, CommitDetail, CommitDiff, CompareOptions, ContributorAnalytics, CoreError,
+    DiffOptions, OpenedRepository, ReferenceComparison,
 };
 use tauri::State;
-use uuid::Uuid;
 
+use crate::commands::{parse_session_uuid, run_blocking, run_controlled_repository_task};
 use crate::error::AppError;
 use crate::state::AppState;
-
-fn parse_session_uuid(raw: &str) -> Result<Uuid, AppError> {
-    Uuid::parse_str(raw.trim()).map_err(|_| {
-        AppError::new(
-            ErrorCode::InvalidRepository,
-            "Invalid repository session identifier.",
-        )
-    })
-}
 
 async fn with_open_repository<T, F>(
     session_id: String,
@@ -31,12 +22,11 @@ where
     let uuid = parse_session_uuid(&session_id)?;
     let canonical_path = state.sessions.resolve_path(uuid)?;
 
-    tauri::async_runtime::spawn_blocking(move || {
+    run_blocking(move || {
         let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
         task(&opened).map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::internal("Background repository task terminated unexpectedly."))?
 }
 
 /// Inspects full commit metadata and bounded changed-file statistics for a commit OID or prefix.
@@ -84,17 +74,34 @@ pub async fn compare_references(
 
 /// Computes repository overview metrics, contributor statistics, and UTC activity timelines.
 #[tauri::command]
-pub async fn get_contributor_analytics(
+pub async fn get_contributor_analytics<R: tauri::Runtime>(
     session_id: String,
     options: Option<AnalyticsOptions>,
+    operation_id: Option<String>,
     state: State<'_, AppState>,
+    app: tauri::AppHandle<R>,
 ) -> Result<ContributorAnalytics, AppError> {
-    let cache = state.cache()?;
-    with_open_repository(session_id, state, move |opened| match cache.as_ref() {
-        Some(sqlite_cache) => {
-            compute_contributor_analytics_cached(opened, options.as_ref(), sqlite_cache)
-        }
-        None => compute_contributor_analytics(opened, options.as_ref()),
-    })
+    run_controlled_repository_task(
+        session_id,
+        operation_id,
+        "get_contributor_analytics",
+        state,
+        app,
+        move |opened, cache, cancel, progress_cb| match cache {
+            Some(sqlite_cache) => compute_contributor_analytics_cached_with_control(
+                opened,
+                options.as_ref(),
+                sqlite_cache,
+                Some(cancel),
+                progress_cb,
+            ),
+            None => compute_contributor_analytics_with_control(
+                opened,
+                options.as_ref(),
+                Some(cancel),
+                progress_cb,
+            ),
+        },
+    )
     .await
 }

@@ -33,6 +33,27 @@ export const LANE_COLORS = [
 
 export const MIN_GRAPH_ZOOM = 0.35;
 export const MAX_GRAPH_ZOOM = 2.5;
+export const EDGE_BUCKET_SIZE = 32;
+
+const CHAR_NARROW = 1;
+const CHAR_WIDE = 2;
+const CHAR_UPPER = 3;
+
+const ASCII_WIDTH_CLASS = (() => {
+  const table = new Uint8Array(128);
+  for (let c = 65; c <= 90; c += 1) {
+    table[c] = CHAR_UPPER;
+  }
+  const wide = 'MWOQGDHNU@%&';
+  for (let i = 0; i < wide.length; i += 1) {
+    table[wide.charCodeAt(i)] = CHAR_WIDE;
+  }
+  const narrow = 'ilIjtfr1.,:;-/|! ';
+  for (let i = 0; i < narrow.length; i += 1) {
+    table[narrow.charCodeAt(i)] = CHAR_NARROW;
+  }
+  return table;
+})();
 
 export interface PillLayout {
   decoration: ReferenceDecoration;
@@ -77,6 +98,7 @@ export interface GraphLayout {
   config: GraphLayoutConfig;
   nodes: PositionedGraphNode[];
   edges: PositionedGraphEdge[];
+  edgeBuckets?: PositionedGraphEdge[][];
   nodeByOid: Map<string, PositionedGraphNode>;
   laneCount: number;
   laneAreaWidth: number;
@@ -118,30 +140,68 @@ export function truncateGraphText(value: string, maxChars: number): string {
   if (!trimmed) {
     return '(no commit message)';
   }
-  const chars = Array.from(trimmed);
-  if (chars.length <= maxChars) {
+  if (trimmed.length <= maxChars) {
     return trimmed;
   }
-  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`;
+  const len = trimmed.length;
+  const keepCount = Math.max(1, maxChars - 1);
+  let cpCount = 0;
+  let cutIndex = 0;
+  for (let i = 0; i < len; ) {
+    const code = trimmed.charCodeAt(i);
+    let step = 1;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      const next = trimmed.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        step = 2;
+      }
+    }
+    i += step;
+    cpCount += 1;
+    if (cpCount === keepCount) {
+      cutIndex = i;
+    }
+    if (cpCount > maxChars) {
+      return `${trimmed.slice(0, cutIndex)}…`;
+    }
+  }
+  return trimmed;
 }
 
 export function estimateGraphTextWidth(text: string, fontSize: number, isMono: boolean): number {
+  const len = text.length;
   if (isMono) {
-    return text.length * (fontSize * 0.62);
+    return len * (fontSize * 0.62);
   }
+  const wDefault = fontSize * 0.56;
+  const wNarrow = fontSize * 0.38;
+  const wWide = fontSize * 0.78;
+  const wUpper = fontSize * 0.68;
+  const wCjk = fontSize * 0.98;
   let width = 0;
-  for (const ch of text) {
-    const cp = ch.codePointAt(0) ?? 0;
-    if (cp > 0x2e7f) {
-      width += fontSize * 0.98;
-    } else if ('ilIjtfr1.,:;-/|! '.includes(ch)) {
-      width += fontSize * 0.38;
-    } else if ('MWOQGDHNU@%&'.includes(ch)) {
-      width += fontSize * 0.78;
-    } else if (ch >= 'A' && ch <= 'Z') {
-      width += fontSize * 0.68;
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 128) {
+      const cls = ASCII_WIDTH_CLASS[code];
+      if (cls === CHAR_NARROW) {
+        width += wNarrow;
+      } else if (cls === CHAR_WIDE) {
+        width += wWide;
+      } else if (cls === CHAR_UPPER) {
+        width += wUpper;
+      } else {
+        width += wDefault;
+      }
+    } else if (code > 0x2e7f) {
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i += 1;
+        }
+      }
+      width += wCjk;
     } else {
-      width += fontSize * 0.56;
+      width += wDefault;
     }
   }
   return width;
@@ -152,23 +212,26 @@ export function computeNodeLabelMetrics(node: GraphNode, labelStartX: number): N
     64,
     Math.ceil(estimateGraphTextWidth(node.shortOid, 11.5, true) + 16),
   );
-  const visibleDecorations = node.decorations.slice(0, 2);
-  const extraDecorations = node.decorations.length - visibleDecorations.length;
+  const decorations = node.decorations;
+  const decCount = decorations.length;
+  const visibleCount = decCount < 2 ? decCount : 2;
+  const extraDecorations = decCount - visibleCount;
 
   let cursorX = labelStartX + shortOidWidth;
-  const pills: PillLayout[] = visibleDecorations.map((decoration) => {
+  const pills: PillLayout[] = visibleCount > 0 ? new Array<PillLayout>(visibleCount) : [];
+  for (let i = 0; i < visibleCount; i += 1) {
+    const decoration = decorations[i]!;
     const rawLabel = decoration.isHead ? `HEAD -> ${decoration.name}` : decoration.name;
     const textShown = truncateGraphText(rawLabel, 22);
     const width = Math.max(44, Math.ceil(estimateGraphTextWidth(textShown, 10.5, false) + 16));
-    const x = cursorX;
-    cursorX += width + 6;
-    return {
+    pills[i] = {
       decoration,
       textShown,
-      x,
+      x: cursorX,
       width,
     };
-  });
+    cursorX += width + 6;
+  }
 
   const extraBadgeX = cursorX;
   const extraBadgeWidth =
@@ -248,32 +311,28 @@ export function buildEdgeSvgPath(
   }
 
   const routeX = config.paddingX + edge.routeLane * config.laneWidth;
-  const parts: string[] = [`M ${round1(fromX)} ${round1(fromY)}`];
+  let d = `M ${round1(fromX)} ${round1(fromY)}`;
   let currY = fromY;
 
   if (edge.routeLane !== edge.fromLane) {
     const segEndY = fromY + config.rowHeight;
     const midY = (fromY + segEndY) / 2;
-    parts.push(
-      `C ${round1(fromX)} ${round1(midY)}, ${round1(routeX)} ${round1(midY)}, ${round1(routeX)} ${round1(segEndY)}`,
-    );
+    d += ` C ${round1(fromX)} ${round1(midY)}, ${round1(routeX)} ${round1(midY)}, ${round1(routeX)} ${round1(segEndY)}`;
     currY = segEndY;
   }
 
   const endStraightY = edge.routeLane !== edge.toLane ? toY - config.rowHeight : toY;
   if (endStraightY > currY) {
-    parts.push(`L ${round1(routeX)} ${round1(endStraightY)}`);
+    d += ` L ${round1(routeX)} ${round1(endStraightY)}`;
   }
 
   if (edge.routeLane !== edge.toLane) {
     const midY = (endStraightY + toY) / 2;
-    parts.push(
-      `C ${round1(routeX)} ${round1(midY)}, ${round1(toX)} ${round1(midY)}, ${round1(toX)} ${round1(toY)}`,
-    );
+    d += ` C ${round1(routeX)} ${round1(midY)}, ${round1(toX)} ${round1(midY)}, ${round1(toX)} ${round1(toY)}`;
   }
 
   return {
-    d: parts.join(' '),
+    d,
     fromX,
     fromY,
     toX,
@@ -294,35 +353,71 @@ export function computeGraphLayout(
   const laneAreaWidth = config.paddingX * 2 + (effectiveLanes - 1) * config.laneWidth;
   const labelStartX = laneAreaWidth + config.labelGap;
 
-  const nodes: PositionedGraphNode[] = graph.nodes.map((node) => ({
-    node,
-    x: config.paddingX + node.lane * config.laneWidth,
-    y: config.paddingY + node.row * config.rowHeight,
-    color: getLaneColor(node.lane),
-    labelMetrics: computeNodeLabelMetrics(node, labelStartX),
-  }));
-
+  const nodeCount = graph.nodes.length;
+  const nodes = new Array<PositionedGraphNode>(nodeCount);
   const nodeByOid = new Map<string, PositionedGraphNode>();
   let maxRowRight = labelStartX + config.labelWidth;
-  for (const item of nodes) {
-    nodeByOid.set(item.node.oid, item);
-    if (item.labelMetrics.rowRightX > maxRowRight) {
-      maxRowRight = item.labelMetrics.rowRightX;
+
+  for (let i = 0; i < nodeCount; i += 1) {
+    const node = graph.nodes[i]!;
+    const labelMetrics = computeNodeLabelMetrics(node, labelStartX);
+    const positioned: PositionedGraphNode = {
+      node,
+      x: config.paddingX + node.lane * config.laneWidth,
+      y: config.paddingY + node.row * config.rowHeight,
+      color: getLaneColor(node.lane),
+      labelMetrics,
+    };
+    nodes[i] = positioned;
+    nodeByOid.set(node.oid, positioned);
+    if (labelMetrics.rowRightX > maxRowRight) {
+      maxRowRight = labelMetrics.rowRightX;
     }
   }
 
-  const verticalDownOccupied = new Set<string>();
-  for (const edge of graph.edges) {
-    if (!edge.isBoundary && edge.routeLane === edge.fromLane) {
-      verticalDownOccupied.add(`${edge.fromRow}:${edge.fromLane}`);
+  const edgeCount = graph.edges.length;
+  let boundaryRows: Set<number> | null = null;
+  let maxFromLane = 0;
+  for (let i = 0; i < edgeCount; i += 1) {
+    const edge = graph.edges[i]!;
+    if (edge.fromLane > maxFromLane) {
+      maxFromLane = edge.fromLane;
     }
-  }
-
-  const boundaryCounts = new Map<string, number>();
-  const edges: PositionedGraphEdge[] = graph.edges.map((edge, idx) => {
-    let boundarySlot = 0;
     if (edge.isBoundary) {
-      const key = `${edge.fromRow}:${edge.fromLane}`;
+      if (!boundaryRows) {
+        boundaryRows = new Set<number>();
+      }
+      boundaryRows.add(edge.fromRow);
+    }
+  }
+
+  let verticalDownOccupied: Set<number> | null = null;
+  let boundaryCounts: Map<number, number> | null = null;
+  const laneStride = maxFromLane + 1;
+  if (boundaryRows !== null) {
+    verticalDownOccupied = new Set<number>();
+    boundaryCounts = new Map<number, number>();
+    for (let i = 0; i < edgeCount; i += 1) {
+      const edge = graph.edges[i]!;
+      if (!edge.isBoundary && edge.routeLane === edge.fromLane && boundaryRows.has(edge.fromRow)) {
+        verticalDownOccupied.add(edge.fromRow * laneStride + edge.fromLane);
+      }
+    }
+  }
+
+  const bucketCount =
+    nodeCount === 0 ? 0 : Math.floor((nodeCount - 1) / EDGE_BUCKET_SIZE) + 1;
+  const edgeBuckets: PositionedGraphEdge[][] = new Array<PositionedGraphEdge[]>(bucketCount);
+  for (let b = 0; b < bucketCount; b += 1) {
+    edgeBuckets[b] = [];
+  }
+
+  const edges = new Array<PositionedGraphEdge>(edgeCount);
+  for (let idx = 0; idx < edgeCount; idx += 1) {
+    const edge = graph.edges[idx]!;
+    let boundarySlot = 0;
+    if (edge.isBoundary && boundaryCounts && verticalDownOccupied) {
+      const key = edge.fromRow * laneStride + edge.fromLane;
       const seen = boundaryCounts.get(key) ?? 0;
       boundarySlot = seen === 0 && verticalDownOccupied.has(key) ? 1 : seen;
       boundaryCounts.set(key, boundarySlot + 1);
@@ -332,7 +427,7 @@ export function computeGraphLayout(
     const colorLane = edge.isMergeEdge ? edge.routeLane : edge.fromLane;
     const minRow = edge.toRow === null ? edge.fromRow : Math.min(edge.fromRow, edge.toRow);
     const maxRow = edge.toRow === null ? edge.fromRow + 1 : Math.max(edge.fromRow, edge.toRow);
-    return {
+    const positionedEdge: PositionedGraphEdge = {
       edge,
       id: `${edge.fromOid}-${edge.toOid}-${edge.parentIndex}-${idx}`,
       d: geometry.d,
@@ -344,7 +439,16 @@ export function computeGraphLayout(
       toX: geometry.toX,
       toY: geometry.toY,
     };
-  });
+    edges[idx] = positionedEdge;
+
+    if (bucketCount > 0 && maxRow >= 0 && minRow < nodeCount) {
+      const firstBucket = Math.max(0, Math.floor(minRow / EDGE_BUCKET_SIZE));
+      const lastBucket = Math.min(bucketCount - 1, Math.floor(maxRow / EDGE_BUCKET_SIZE));
+      for (let b = firstBucket; b <= lastBucket; b += 1) {
+        edgeBuckets[b]!.push(positionedEdge);
+      }
+    }
+  }
 
   const contentWidth = graph.isEmpty
     ? 320
@@ -357,6 +461,7 @@ export function computeGraphLayout(
     config,
     nodes,
     edges,
+    edgeBuckets,
     nodeByOid,
     laneCount: graph.laneCount,
     laneAreaWidth,
@@ -508,6 +613,111 @@ export function panToNode(
   );
 }
 
+/** Compute the visible `[startRow, endRow]` window for a viewport height + overscan. */
+export function computeVisibleRowRange(
+  layout: GraphLayout,
+  viewport: GraphViewport,
+  containerHeight: number,
+  overscanRows = 8,
+): { startRow: number; endRow: number } {
+  if (layout.nodes.length === 0) {
+    return { startRow: 0, endRow: -1 };
+  }
+
+  const safeH = Math.max(240, containerHeight);
+  const zoom = viewport.zoom || 1;
+  const worldTop = -viewport.panY / zoom;
+  const worldBottom = (safeH - viewport.panY) / zoom;
+
+  const rawStart = Math.floor((worldTop - layout.config.paddingY) / layout.config.rowHeight);
+  const rawEnd = Math.ceil((worldBottom - layout.config.paddingY) / layout.config.rowHeight);
+
+  const startRow = Math.max(0, rawStart - overscanRows);
+  const endRow = Math.min(layout.nodes.length - 1, rawEnd + overscanRows);
+  return { startRow, endRow };
+}
+
+/** Slice visible nodes and intersecting edges for an already-computed `[startRow, endRow]` window. */
+export function sliceVisibleGraphRows(
+  layout: GraphLayout,
+  startRow: number,
+  endRow: number,
+): VisibleGraphSlice {
+  if (layout.nodes.length === 0 || startRow > endRow) {
+    return {
+      startRow,
+      endRow,
+      nodes: [],
+      edges: [],
+    };
+  }
+
+  const clampedStart = Math.max(0, startRow);
+  const clampedEnd = Math.min(layout.nodes.length - 1, endRow);
+  if (clampedStart > clampedEnd) {
+    return {
+      startRow,
+      endRow,
+      nodes: [],
+      edges: [],
+    };
+  }
+
+  const nodes = layout.nodes.slice(clampedStart, clampedEnd + 1);
+  let edges: PositionedGraphEdge[];
+
+  if (layout.edgeBuckets) {
+    const buckets = layout.edgeBuckets;
+    if (buckets.length === 0) {
+      edges = [];
+    } else {
+      const firstBucket = Math.floor(clampedStart / EDGE_BUCKET_SIZE);
+      const lastBucket = Math.min(buckets.length - 1, Math.floor(clampedEnd / EDGE_BUCKET_SIZE));
+      if (firstBucket > lastBucket) {
+        edges = [];
+      } else if (firstBucket === lastBucket) {
+        const bucket = buckets[firstBucket];
+        edges = [];
+        if (bucket) {
+          for (let i = 0; i < bucket.length; i += 1) {
+            const item = bucket[i]!;
+            if (item.maxRow >= clampedStart && item.minRow <= clampedEnd) {
+              edges.push(item);
+            }
+          }
+        }
+      } else {
+        const seen = new Set<PositionedGraphEdge>();
+        edges = [];
+        for (let b = firstBucket; b <= lastBucket; b += 1) {
+          const bucket = buckets[b];
+          if (!bucket) {
+            continue;
+          }
+          for (let i = 0; i < bucket.length; i += 1) {
+            const item = bucket[i]!;
+            if (item.maxRow >= clampedStart && item.minRow <= clampedEnd && !seen.has(item)) {
+              seen.add(item);
+              edges.push(item);
+            }
+          }
+        }
+      }
+    }
+  } else {
+    edges = layout.edges.filter(
+      (item) => item.maxRow >= clampedStart && item.minRow <= clampedEnd,
+    );
+  }
+
+  return {
+    startRow,
+    endRow,
+    nodes,
+    edges,
+  };
+}
+
 export function sliceVisibleGraph(
   layout: GraphLayout,
   viewport: GraphViewport,
@@ -523,26 +733,11 @@ export function sliceVisibleGraph(
     };
   }
 
-  const safeH = Math.max(240, containerHeight);
-  const zoom = viewport.zoom || 1;
-  const worldTop = -viewport.panY / zoom;
-  const worldBottom = (safeH - viewport.panY) / zoom;
-
-  const rawStart = Math.floor((worldTop - layout.config.paddingY) / layout.config.rowHeight);
-  const rawEnd = Math.ceil((worldBottom - layout.config.paddingY) / layout.config.rowHeight);
-
-  const startRow = Math.max(0, rawStart - overscanRows);
-  const endRow = Math.min(layout.nodes.length - 1, rawEnd + overscanRows);
-
-  const nodes = layout.nodes.slice(startRow, endRow + 1);
-  const edges = layout.edges.filter(
-    (item) => item.maxRow >= startRow && item.minRow <= endRow,
+  const { startRow, endRow } = computeVisibleRowRange(
+    layout,
+    viewport,
+    containerHeight,
+    overscanRows,
   );
-
-  return {
-    startRow,
-    endRow,
-    nodes,
-    edges,
-  };
+  return sliceVisibleGraphRows(layout, startRow, endRow);
 }

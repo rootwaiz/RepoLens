@@ -1,17 +1,43 @@
 use std::path::PathBuf;
 
 use repolens_core::{
-    build_commit_graph, build_commit_graph_cached, discover_references, open_repository_at,
-    read_commit_history, read_commit_history_cached, summarize_repository,
-    summarize_repository_cached, CacheClearResult, CommitGraph, CommitHistory, ErrorCode,
-    HistoryOptions, ReferencesSnapshot, RepositoryCacheStatus, RepositorySummary, SqliteCache,
+    build_commit_graph_cached_with_control, build_commit_graph_with_control, discover_references,
+    open_repository_at, read_commit_history_cached_with_control, read_commit_history_with_control,
+    summarize_repository, summarize_repository_cached, summarize_repository_cached_with_control,
+    summarize_repository_with_control, CacheClearResult, CommitGraph, CommitHistory, ErrorCode,
+    HistoryOptions, OperationStage, ReferencesSnapshot, RepositoryCacheStatus, RepositorySummary,
+    SqliteCache,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
-use uuid::Uuid;
 
+use crate::commands::{parse_session_uuid, run_blocking, run_controlled_repository_task};
 use crate::error::AppError;
 use crate::state::AppState;
+
+/// Event channel emitted when controlled repository operations report measurable progress.
+pub const OPERATION_PROGRESS_EVENT: &str = "repolens://operation-progress";
+
+/// Live progress event payload emitted during controlled repository operations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationProgressEvent {
+    pub session_id: String,
+    pub operation_id: String,
+    pub operation: String,
+    pub stage: OperationStage,
+    pub processed: usize,
+    pub total: Option<usize>,
+    pub elapsed_ms: u64,
+}
+
+/// Result returned after requesting cooperative cancellation of active operations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelOperationResult {
+    pub cancelled: bool,
+    pub cancelled_count: usize,
+}
 
 /// Response returned after successfully opening a repository session.
 #[derive(Debug, Clone, Serialize)]
@@ -19,15 +45,6 @@ use crate::state::AppState;
 pub struct OpenedSessionDto {
     pub session_id: String,
     pub summary: RepositorySummary,
-}
-
-fn parse_session_uuid(raw: &str) -> Result<Uuid, AppError> {
-    Uuid::parse_str(raw.trim()).map_err(|_| {
-        AppError::new(
-            ErrorCode::InvalidRepository,
-            "Invalid repository session identifier.",
-        )
-    })
 }
 
 fn resolve_session_path(session_id: &str, state: &AppState) -> Result<PathBuf, AppError> {
@@ -47,16 +64,6 @@ fn resolve_session_with_cache(
 enum CacheClearScope {
     All(Option<PathBuf>),
     Repository(PathBuf),
-}
-
-async fn run_blocking<T, F>(task: F) -> Result<T, AppError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, AppError> + Send + 'static,
-{
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|_| AppError::internal("Background repository task terminated unexpectedly."))?
 }
 
 /// Validates and opens a local Git repository, registering a UUID session.
@@ -99,7 +106,7 @@ pub async fn open_repository(
     })
 }
 
-/// Closes an active repository session and frees its registry entry.
+/// Closes an active repository session, cancels its in-flight operations, and frees its registry entry.
 #[tauri::command]
 pub async fn close_repository(
     session_id: String,
@@ -107,30 +114,84 @@ pub async fn close_repository(
 ) -> Result<(), AppError> {
     let uuid = parse_session_uuid(&session_id)?;
     state.sessions.remove(uuid)?;
+    state.operations.cancel_session(uuid);
     Ok(())
+}
+
+/// Cooperatively cancels an active operation by ID or every active operation for a session.
+#[tauri::command]
+pub async fn cancel_repository_operation(
+    operation_id: Option<String>,
+    session_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<CancelOperationResult, AppError> {
+    let parsed_session_id = match session_id.as_deref() {
+        Some(raw) => Some(parse_session_uuid(raw)?),
+        None => None,
+    };
+
+    if let Some(op_id) = operation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cancelled = state
+            .operations
+            .cancel_for_session(parsed_session_id, op_id);
+        return Ok(CancelOperationResult {
+            cancelled,
+            cancelled_count: usize::from(cancelled),
+        });
+    }
+
+    if let Some(uuid) = parsed_session_id {
+        let cancelled_count = state.operations.cancel_session(uuid);
+        return Ok(CancelOperationResult {
+            cancelled: cancelled_count > 0,
+            cancelled_count,
+        });
+    }
+
+    Err(AppError::new(
+        ErrorCode::InvalidRepository,
+        "Either an operationId or sessionId must be provided to cancel an operation.",
+    ))
 }
 
 /// Recomputes summary metadata for an open repository session.
 #[tauri::command]
-pub async fn get_repository_summary(
+pub async fn get_repository_summary<R: tauri::Runtime>(
     session_id: String,
     limit: Option<usize>,
+    operation_id: Option<String>,
     state: State<'_, AppState>,
+    app: tauri::AppHandle<R>,
 ) -> Result<RepositorySummary, AppError> {
-    let (canonical_path, cache) = resolve_session_with_cache(&session_id, &state)?;
-
-    run_blocking(move || {
-        let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
-        let options = HistoryOptions {
-            limit,
-            ..HistoryOptions::default()
-        };
-        match cache.as_ref() {
-            Some(sqlite_cache) => summarize_repository_cached(&opened, &options, sqlite_cache),
-            None => summarize_repository(&opened, &options),
-        }
-        .map_err(AppError::from)
-    })
+    run_controlled_repository_task(
+        session_id,
+        operation_id,
+        "get_repository_summary",
+        state,
+        app,
+        move |opened, cache, cancel, progress_cb| {
+            let options = HistoryOptions {
+                limit,
+                ..HistoryOptions::default()
+            };
+            match cache {
+                Some(sqlite_cache) => summarize_repository_cached_with_control(
+                    opened,
+                    &options,
+                    sqlite_cache,
+                    Some(cancel),
+                    progress_cb,
+                ),
+                None => {
+                    summarize_repository_with_control(opened, &options, Some(cancel), progress_cb)
+                }
+            }
+        },
+    )
     .await
 }
 
@@ -152,43 +213,63 @@ pub async fn get_references(
 
 /// Traverses commits reachable from references in topological order up to the configured limit.
 #[tauri::command]
-pub async fn get_commit_history(
+pub async fn get_commit_history<R: tauri::Runtime>(
     session_id: String,
     options: Option<HistoryOptions>,
+    operation_id: Option<String>,
     state: State<'_, AppState>,
+    app: tauri::AppHandle<R>,
 ) -> Result<CommitHistory, AppError> {
-    let (canonical_path, cache) = resolve_session_with_cache(&session_id, &state)?;
     let opts = options.unwrap_or_default();
-
-    run_blocking(move || {
-        let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
-        match cache.as_ref() {
-            Some(sqlite_cache) => read_commit_history_cached(&opened, &opts, sqlite_cache),
-            None => read_commit_history(&opened.repo, &opts),
-        }
-        .map_err(AppError::from)
-    })
+    run_controlled_repository_task(
+        session_id,
+        operation_id,
+        "get_commit_history",
+        state,
+        app,
+        move |opened, cache, cancel, progress_cb| match cache {
+            Some(sqlite_cache) => read_commit_history_cached_with_control(
+                opened,
+                &opts,
+                sqlite_cache,
+                Some(cancel),
+                progress_cb,
+            ),
+            None => {
+                read_commit_history_with_control(&opened.repo, &opts, Some(cancel), progress_cb)
+            }
+        },
+    )
     .await
 }
 
 /// Computes the deterministic topological commit graph and lane layout for an open session.
 #[tauri::command]
-pub async fn get_commit_graph(
+pub async fn get_commit_graph<R: tauri::Runtime>(
     session_id: String,
     options: Option<HistoryOptions>,
+    operation_id: Option<String>,
     state: State<'_, AppState>,
+    app: tauri::AppHandle<R>,
 ) -> Result<CommitGraph, AppError> {
-    let (canonical_path, cache) = resolve_session_with_cache(&session_id, &state)?;
     let opts = options.unwrap_or_default();
-
-    run_blocking(move || {
-        let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
-        match cache.as_ref() {
-            Some(sqlite_cache) => build_commit_graph_cached(&opened, &opts, sqlite_cache),
-            None => build_commit_graph(&opened.repo, &opts),
-        }
-        .map_err(AppError::from)
-    })
+    run_controlled_repository_task(
+        session_id,
+        operation_id,
+        "get_commit_graph",
+        state,
+        app,
+        move |opened, cache, cancel, progress_cb| match cache {
+            Some(sqlite_cache) => build_commit_graph_cached_with_control(
+                opened,
+                &opts,
+                sqlite_cache,
+                Some(cancel),
+                progress_cb,
+            ),
+            None => build_commit_graph_with_control(&opened.repo, &opts, Some(cancel), progress_cb),
+        },
+    )
     .await
 }
 
@@ -259,6 +340,7 @@ pub async fn clear_repository_cache(
 mod tests {
     use super::*;
     use git2::{Repository, Signature, Time};
+    use repolens_core::read_commit_history;
     use tempfile::TempDir;
 
     #[test]
