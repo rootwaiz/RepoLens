@@ -43,17 +43,18 @@ pnpm tauri dev
 Keep responsibilities strictly separated across the three layers:
 
 1. **`crates/repolens-core` (Core Git Engine)**
-   - Owns repository loading/canonicalization, reference discovery, commit history traversal (including pagination), deterministic graph layout, unified diff generation, reference comparison, contributor analytics (with UTC cadence and bounded hotspots), and persistent local SQLite caching (`cache/`).
+   - Owns repository loading/canonicalization, reference discovery, commit history traversal (including `"rlc1:"` cursor and offset pagination plus `merge_commit_history_pages`), deterministic graph layout, unified diff generation, reference comparison, contributor analytics (with UTC cadence and bounded hotspots), cooperative cancellation and throttled progress reporting (`progress.rs`), and persistent local SQLite caching (`cache/`).
+   - Also houses deterministic multi-scale synthetic repository fixtures (`crates/repolens-core/tests/common/mod.rs`) and the zero-dependency Rust benchmark runner (`crates/repolens-core/examples/bench_repolens.rs`).
    - Depends only on `git2`, `rusqlite` (`0.44`, `default-features = false, features = ["bundled"]`), `serde`, `serde_json`, and `thiserror` (plus `tempfile` in `[dev-dependencies]`).
    - **Never** add Tauri, UI, webview, or IPC dependencies here.
 
 2. **`src-tauri` (Desktop Runtime & IPC Boundary)**
-   - Owns `AppState` / `RepositorySessionRegistry`, UUID session mapping, `AppError` IPC serialization, `tauri-plugin-dialog`, and capability configuration (`src-tauri/capabilities/default.json`).
-   - Command handlers (`src-tauri/src/commands/*.rs`) must stay thin, validate session IDs, and offload blocking `git2` work to `tauri::async_runtime::spawn_blocking`.
+   - Owns `AppState`, `RepositorySessionRegistry` (`state/sessions.rs`), `OperationRegistry` / `OperationGuard` (`state/operations.rs`), UUID session mapping, `AppError` IPC serialization, `tauri-plugin-dialog`, and capability configuration (`src-tauri/capabilities/default.json`).
+   - Command handlers (`src-tauri/src/commands/*.rs`) must stay thin, validate session IDs, emit `"repolens://operation-progress"` events cleanly when `operationId` is supplied, support cooperative cancellation (`cancel_repository_operation`), and offload blocking `git2` work to `tauri::async_runtime::spawn_blocking` without holding locks across `.await` so open sessions never block one another.
    - **Never** embed Git traversal, diffing, or graph algorithms inside `src-tauri`.
 
 3. **`src/` (React 19 + TypeScript 6 Frontend)**
-   - Owns workspace tabs, UI state, SVG rendering/virtualization, diff/analytics presentation, and the 12 typed IPC calls in `src/services/tauriClient.ts` paired with `src/types/repository.ts` (covered by the Vitest + React Testing Library suite in `tests/`).
+   - Owns workspace tabs, per-session operation/progress state, UI state, `EDGE_BUCKET_SIZE = 32` interval-indexed SVG rendering/virtualization with RAF drag throttling, diff/analytics presentation, and the 13 typed IPC calls + `"repolens://operation-progress"` event listener in `src/services/tauriClient.ts` paired with `src/types/repository.ts` (covered by the Vitest + React Testing Library suite in `tests/`, including `tests/graphPerf.test.tsx` and `tests/v03Features.test.tsx`).
    - Keep commit graph topology and repository math in `repolens-core`; keep viewport pixel coordinates, scroll virtualization, and UI interactions in the frontend.
 
 ---
@@ -82,6 +83,9 @@ Run the full Rust and frontend checks before submitting a pull request:
 cargo fmt --check
 cargo clippy --workspace --all-targets
 cargo test --workspace
+
+# Optional multi-scale Rust core benchmarks (default: 100, 500, 2000, 10000 commits)
+cargo run --release -p repolens-core --example bench_repolens
 
 # Frontend typecheck, lint, unit/component tests, and production bundle
 pnpm typecheck

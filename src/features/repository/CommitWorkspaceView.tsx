@@ -1,8 +1,14 @@
 import { memo, useDeferredValue, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { AlertTriangle, GitCommitHorizontal, GitGraph, LayoutPanelTop } from 'lucide-react';
-import type { CommitGraph, CommitHistory, CommitSummary } from '../../types/repository';
+import type {
+  ActiveOperationState,
+  CommitGraph,
+  CommitHistory,
+  CommitSummary,
+} from '../../types/repository';
 import { CommitGraphCanvas } from '../graph/CommitGraphCanvas';
 import { CommitHistoryList } from './CommitHistoryList';
+import { OperationProgressReadout } from './WorkspaceHeader';
 
 export type HistoryViewMode = 'split' | 'graph' | 'list';
 
@@ -15,10 +21,12 @@ export interface CommitWorkspaceViewProps {
   includeTags: boolean;
   isLoadingMore?: boolean;
   isRefreshing?: boolean;
+  loadMoreProgress?: ActiveOperationState | null;
   onToggleRemoteBranches: (next: boolean) => void;
   onToggleTags: (next: boolean) => void;
   onSelectCommit: (oid: string) => void;
   onLoadMore?: () => void;
+  onCancelLoadMore?: () => void;
 }
 
 const VIEW_MODES: ReadonlyArray<{ id: HistoryViewMode; label: string }> = [
@@ -49,10 +57,12 @@ export const CommitWorkspaceView = memo(function CommitWorkspaceView({
   includeTags,
   isLoadingMore = false,
   isRefreshing = false,
+  loadMoreProgress,
   onToggleRemoteBranches,
   onToggleTags,
   onSelectCommit,
   onLoadMore,
+  onCancelLoadMore,
 }: CommitWorkspaceViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [mergesOnly, setMergesOnly] = useState(false);
@@ -268,15 +278,32 @@ export const CommitWorkspaceView = memo(function CommitWorkspaceView({
             Loaded {loadedCountText} commit{history.visibleCommitCount === 1 ? '' : 's'} — older
             commits available
           </span>
-          <button
-            type="button"
-            className="btn history-load-more-btn"
-            onClick={onLoadMore}
-            disabled={isLoadingMore || isRefreshing}
-            aria-busy={isLoadingMore || undefined}
-          >
-            {isLoadingMore ? 'Loading More Commits...' : 'Load More Commits'}
-          </button>
+          <div className="history-pagination-actions">
+            {isLoadingMore && loadMoreProgress ? (
+              <div className="operation-status-inline" role="status" aria-live="polite">
+                <OperationProgressReadout progress={loadMoreProgress} compact />
+              </div>
+            ) : null}
+            {isLoadingMore && onCancelLoadMore ? (
+              <button
+                type="button"
+                className="btn btn-compact btn-cancel"
+                onClick={onCancelLoadMore}
+                title="Cancel loading more commits"
+              >
+                Cancel
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn history-load-more-btn"
+              onClick={onLoadMore}
+              disabled={isLoadingMore || isRefreshing}
+              aria-busy={isLoadingMore || undefined}
+            >
+              {isLoadingMore ? 'Loading More Commits...' : 'Load More Commits'}
+            </button>
+          </div>
         </div>
       ) : reachedWorkspaceCap ? (
         <div className="history-pagination-footer is-cap-reached">

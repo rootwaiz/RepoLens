@@ -18,7 +18,8 @@ pub use cache::{
     DEFAULT_MAX_CACHE_BYTES, DEFAULT_MAX_CACHE_ENTRIES, MAX_CACHE_ENTRY_BYTES,
 };
 pub use commit::{
-    CommitHistory, CommitSummary, HistoryOptions, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT,
+    CommitHistory, CommitSummary, HistoryCursor, HistoryOptions, DEFAULT_HISTORY_LIMIT,
+    HISTORY_CURSOR_VERSION, MAX_CURSOR_FRONTIER_OIDS, MAX_HISTORY_LIMIT,
 };
 pub use comparison::{
     CompareOptions, ReferenceComparison, DEFAULT_COMPARE_COMMIT_LIMIT, DEFAULT_COMPARE_DIFF_FILES,

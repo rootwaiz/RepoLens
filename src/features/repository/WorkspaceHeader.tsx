@@ -12,7 +12,12 @@ import {
 } from 'lucide-react';
 import { APP_VERSION } from '../../app/version';
 import { HeadBadge } from '../../components/StatusBadge';
-import type { RepositoryCacheStatus, RepositorySummary } from '../../types/repository';
+import type {
+  ActiveOperationState,
+  OperationStage,
+  RepositoryCacheStatus,
+  RepositorySummary,
+} from '../../types/repository';
 
 export type WorkspaceView = 'overview' | 'history' | 'compare' | 'analytics';
 
@@ -23,6 +28,67 @@ const WORKSPACE_VIEWS: ReadonlyArray<{ id: WorkspaceView; label: string }> = [
   { id: 'analytics', label: 'Analytics' },
 ];
 
+export function formatOperationStage(stage: OperationStage | null): string {
+  switch (stage) {
+    case 'discoveringReferences':
+      return 'Discovering references';
+    case 'traversingHistory':
+      return 'Traversing history';
+    case 'buildingGraph':
+      return 'Building graph';
+    case 'computingAnalytics':
+      return 'Computing analytics';
+    case 'diffingCommits':
+      return 'Diffing commits';
+    case 'readingCache':
+      return 'Reading cache';
+    case 'writingCache':
+      return 'Writing cache';
+    default:
+      return 'Processing';
+  }
+}
+
+export function OperationProgressReadout({
+  progress,
+  compact = false,
+}: {
+  progress: ActiveOperationState;
+  compact?: boolean;
+}) {
+  const stageLabel = formatOperationStage(progress.stage);
+  const hasRealTotal =
+    progress.total !== null && Number.isFinite(progress.total) && progress.total > 0;
+  const processedText = progress.processed.toLocaleString();
+  const hasEvents = progress.stage !== null || progress.processed > 0;
+
+  if (!hasEvents) {
+    return (
+      <span className={compact ? 'op-progress is-compact' : 'op-progress'}>
+        <span className="op-progress-text">Starting...</span>
+      </span>
+    );
+  }
+
+  return (
+    <span className={compact ? 'op-progress is-compact' : 'op-progress'}>
+      <span className="op-progress-text">
+        {hasRealTotal
+          ? `${stageLabel}: ${processedText} / ${progress.total!.toLocaleString()}`
+          : `${stageLabel}: ${processedText} processed`}
+      </span>
+      {hasRealTotal ? (
+        <progress
+          className="op-progress-bar"
+          value={Math.min(progress.processed, progress.total!)}
+          max={progress.total!}
+          aria-label={`${stageLabel} progress`}
+        />
+      ) : null}
+    </span>
+  );
+}
+
 export interface WorkspaceHeaderProps {
   summary: RepositorySummary;
   visibleCommitCount: number;
@@ -31,6 +97,7 @@ export interface WorkspaceHeaderProps {
   selectedReference: string | null;
   historyLimit: number;
   isRefreshing: boolean;
+  activeOperation?: ActiveOperationState | null;
   cacheStatus?: RepositoryCacheStatus | null;
   isClearingCache?: boolean;
   activeView?: WorkspaceView;
@@ -39,6 +106,7 @@ export interface WorkspaceHeaderProps {
   onSelectView?: (view: WorkspaceView) => void;
   onChangeHistoryLimit: (limit: number) => void;
   onRefresh: () => void;
+  onCancelOperation?: () => void;
   onForceRefresh?: () => void;
   onClearCache?: (clearAll?: boolean) => void;
 }
@@ -100,6 +168,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   selectedReference,
   historyLimit,
   isRefreshing,
+  activeOperation,
   cacheStatus,
   isClearingCache = false,
   activeView = 'history',
@@ -108,6 +177,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   onSelectView,
   onChangeHistoryLimit,
   onRefresh,
+  onCancelOperation,
   onForceRefresh,
   onClearCache,
 }: WorkspaceHeaderProps) {
@@ -276,6 +346,23 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
           <RefreshCw size={14} aria-hidden="true" />
           <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
         </button>
+
+        {isRefreshing && activeOperation ? (
+          <div className="operation-status-inline" role="status" aria-live="polite">
+            <OperationProgressReadout progress={activeOperation} compact />
+          </div>
+        ) : null}
+
+        {isRefreshing && onCancelOperation ? (
+          <button
+            type="button"
+            className="btn btn-compact btn-cancel"
+            onClick={onCancelOperation}
+            title="Cancel current repository operation"
+          >
+            Cancel
+          </button>
+        ) : null}
 
         {cacheBadge || onForceRefresh || onClearCache ? (
           <div className="cache-controls" role="group" aria-label="Local cache controls">

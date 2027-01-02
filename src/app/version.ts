@@ -5,4 +5,4 @@ const rawVersion =
  * Application version injected from package.json via Vite `define` (`__APP_VERSION__`),
  * with a safe fallback when evaluated outside Vite/Vitest bundling.
  */
-export const APP_VERSION = rawVersion.length > 0 ? rawVersion : '0.2.0';
+export const APP_VERSION = rawVersion.length > 0 ? rawVersion : '0.3.0';

@@ -18,6 +18,7 @@ import { WorkspaceHeader, type WorkspaceView } from '../features/repository/Work
 import { tauriRepoLensApi, type RepoLensApi } from '../services/tauriClient';
 import {
   normalizeAppError,
+  type ActiveOperationState,
   type AnalyticsOptions,
   type AppError,
   type CommitDetail,
@@ -27,12 +28,15 @@ import {
   type CommitSummary,
   type ContributorAnalytics,
   type HistoryOptions,
+  type OperationProgressEvent,
   type ReferenceComparison,
   type ReferencesSnapshot,
   type RepositoryCacheStatus,
   type RepositorySummary,
 } from '../types/repository';
 import './App.css';
+
+type TrackedOperationSlot = 'refresh' | 'loadMore' | 'analytics';
 
 interface SessionTab {
   sessionId: string;
@@ -54,6 +58,10 @@ interface SessionTab {
   analyticsStale: boolean;
   analyticsBypassCache: boolean;
   analyticsError: AppError | null;
+  analyticsCancelled: boolean;
+  activeOperation: ActiveOperationState | null;
+  activeOperations: Partial<Record<TrackedOperationSlot, ActiveOperationState>>;
+  cancelledNotice: string | null;
   cacheStatus: RepositoryCacheStatus | null;
   cacheGeneration: number;
   compareBaseRef: string;
@@ -114,6 +122,21 @@ type WorkspaceAction =
       error: AppError | null;
     }
   | { type: 'CLEAR_ANALYTICS_ERROR'; sessionId: string }
+  | {
+      type: 'START_OPERATION';
+      sessionId: string;
+      slot: TrackedOperationSlot;
+      operation: ActiveOperationState;
+    }
+  | { type: 'UPDATE_OPERATION_PROGRESS'; event: OperationProgressEvent }
+  | {
+      type: 'FINISH_OPERATION';
+      sessionId: string;
+      slot: TrackedOperationSlot;
+      operationId: string;
+    }
+  | { type: 'SET_CANCELLED_NOTICE'; sessionId: string; notice: string | null }
+  | { type: 'SET_ANALYTICS_CANCELLED'; sessionId: string; cancelled: boolean }
   | { type: 'SET_COMPARE_BASE_REF'; sessionId: string; refName: string }
   | { type: 'SET_COMPARE_TARGET_REF'; sessionId: string; refName: string }
   | { type: 'SWAP_COMPARE_REFS'; sessionId: string }
@@ -264,10 +287,18 @@ function mergeCommitHistoryPage(
     historyLimit: pageWindowLimit,
     hasMore,
     nextOffset: hasMore ? (page.nextOffset ?? null) : null,
+    nextCursor: hasMore ? (page.nextCursor ?? null) : null,
+    cursorStale: false,
     cacheHit: page.cacheHit ?? existingHistory.cacheHit,
     missingParentIds,
     references: page.references ?? existingHistory.references,
   };
+}
+
+function pickPrimaryOperation(
+  operations: Partial<Record<TrackedOperationSlot, ActiveOperationState>>,
+): ActiveOperationState | null {
+  return operations.refresh ?? operations.loadMore ?? operations.analytics ?? null;
 }
 
 function mapSession(
@@ -362,6 +393,11 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
             ? Boolean(action.bypassCache)
             : tab.analyticsBypassCache,
           analyticsError: action.invalidateCaches ? null : tab.analyticsError,
+          analyticsCancelled:
+            action.invalidateCaches || (analyticsWindowChanged && tab.analytics !== null)
+              ? false
+              : tab.analyticsCancelled,
+          cancelledNotice: null,
           cacheGeneration: action.invalidateCaches ? tab.cacheGeneration + 1 : tab.cacheGeneration,
           comparison: action.invalidateCaches ? null : tab.comparison,
           error: null,
@@ -383,6 +419,9 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
           graph: action.graph,
           analyticsWindowLimit: nextAnalyticsWindowLimit,
           analyticsStale: isUnfiltered && tab.analytics !== null ? true : tab.analyticsStale,
+          analyticsCancelled:
+            isUnfiltered && tab.analytics !== null ? false : tab.analyticsCancelled,
+          cancelledNotice: null,
           error: null,
         };
       });
@@ -473,6 +512,7 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
           analyticsStale: action.analytics ? false : tab.analyticsStale,
           analyticsBypassCache: action.analytics ? false : tab.analyticsBypassCache,
           analyticsError: action.error,
+          analyticsCancelled: false,
         })),
       };
     case 'CLEAR_ANALYTICS_ERROR':
@@ -481,7 +521,113 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
         sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
           ...tab,
           analyticsError: null,
+          analyticsCancelled: false,
           analyticsStale: true,
+        })),
+      };
+    case 'START_OPERATION':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => {
+          const activeOperations = {
+            ...tab.activeOperations,
+            [action.slot]: action.operation,
+          };
+          return {
+            ...tab,
+            activeOperations,
+            activeOperation: action.operation,
+            ...(action.slot === 'refresh' || action.slot === 'loadMore'
+              ? { cancelledNotice: null }
+              : {}),
+            ...(action.slot === 'analytics' ? { analyticsCancelled: false } : {}),
+          };
+        }),
+      };
+    case 'UPDATE_OPERATION_PROGRESS': {
+      const { event } = action;
+      const target = state.sessions.find((tab) => tab.sessionId === event.sessionId);
+      if (!target) {
+        return state;
+      }
+      const slots: TrackedOperationSlot[] = ['refresh', 'loadMore', 'analytics'];
+      const matchedSlot = slots.find(
+        (slot) => target.activeOperations[slot]?.operationId === event.operationId,
+      );
+      if (!matchedSlot) {
+        return state;
+      }
+      const currentOp = target.activeOperations[matchedSlot]!;
+      if (
+        currentOp.stage === event.stage &&
+        currentOp.processed === event.processed &&
+        currentOp.total === event.total &&
+        currentOp.elapsedMs === event.elapsedMs &&
+        currentOp.operation === event.operation
+      ) {
+        return state;
+      }
+      const updatedOp: ActiveOperationState = {
+        operationId: currentOp.operationId,
+        operation: event.operation || currentOp.operation,
+        stage: event.stage,
+        processed: event.processed,
+        total: event.total,
+        elapsedMs: event.elapsedMs,
+      };
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, event.sessionId, (tab) => {
+          const activeOperations = {
+            ...tab.activeOperations,
+            [matchedSlot]: updatedOp,
+          };
+          return {
+            ...tab,
+            activeOperations,
+            activeOperation:
+              tab.activeOperation?.operationId === event.operationId
+                ? updatedOp
+                : (tab.activeOperation ?? updatedOp),
+          };
+        }),
+      };
+    }
+    case 'FINISH_OPERATION':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => {
+          const existing = tab.activeOperations[action.slot];
+          if (!existing || existing.operationId !== action.operationId) {
+            return tab;
+          }
+          const activeOperations = { ...tab.activeOperations };
+          delete activeOperations[action.slot];
+          return {
+            ...tab,
+            activeOperations,
+            activeOperation:
+              tab.activeOperation?.operationId === action.operationId
+                ? pickPrimaryOperation(activeOperations)
+                : tab.activeOperation,
+          };
+        }),
+      };
+    case 'SET_CANCELLED_NOTICE':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          cancelledNotice: action.notice,
+        })),
+      };
+    case 'SET_ANALYTICS_CANCELLED':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          analyticsCancelled: action.cancelled,
+          analyticsError: null,
         })),
       };
     case 'SET_COMPARE_BASE_REF':
@@ -561,6 +707,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
 
   const openSeqRef = useRef(0);
   const requestSeqRef = useRef(0);
+  const operationSeqRef = useRef(0);
   const reloadSeqMapRef = useRef<Map<string, number>>(new Map());
   const loadMoreSeqMapRef = useRef<Map<string, number>>(new Map());
   const inspectSeqMapRef = useRef<Map<string, number>>(new Map());
@@ -570,14 +717,80 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   const compareSeqMapRef = useRef<Map<string, number>>(new Map());
   const cacheStatusSeqMapRef = useRef<Map<string, number>>(new Map());
   const clearCacheSeqMapRef = useRef<Map<string, number>>(new Map());
+  const activeOpIdsRef = useRef<Map<string, Partial<Record<TrackedOperationSlot, string>>>>(
+    new Map(),
+  );
   const inFlightReloadRef = useRef<Set<string>>(new Set());
   const inFlightLoadMoreRef = useRef<Set<string>>(new Set());
   const inFlightClearCacheRef = useRef<Set<string>>(new Set());
   const sessionsRef = useRef<SessionTab[]>(workspace.sessions);
+  const supportsCancellation = typeof api.cancelRepositoryOperation === 'function';
+
+  const nextOperationId = useCallback((sessionId: string, kind: string): string => {
+    operationSeqRef.current += 1;
+    return `op-${operationSeqRef.current}-${kind}-${sessionId}`;
+  }, []);
+
+  const setActiveSlotOpId = useCallback(
+    (sessionId: string, slot: TrackedOperationSlot, operationId: string) => {
+      const current = activeOpIdsRef.current.get(sessionId) ?? {};
+      activeOpIdsRef.current.set(sessionId, { ...current, [slot]: operationId });
+    },
+    [],
+  );
+
+  const clearActiveSlotOpId = useCallback(
+    (sessionId: string, slot: TrackedOperationSlot, operationId: string) => {
+      const current = activeOpIdsRef.current.get(sessionId);
+      if (!current || current[slot] !== operationId) {
+        return;
+      }
+      const next = { ...current };
+      delete next[slot];
+      if (Object.keys(next).length === 0) {
+        activeOpIdsRef.current.delete(sessionId);
+      } else {
+        activeOpIdsRef.current.set(sessionId, next);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     sessionsRef.current = workspace.sessions;
   }, [workspace.sessions]);
+
+  useEffect(() => {
+    if (typeof api.onOperationProgress !== 'function') {
+      return;
+    }
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+
+    void Promise.resolve(
+      api.onOperationProgress((event) => {
+        if (cancelled) {
+          return;
+        }
+        dispatch({ type: 'UPDATE_OPERATION_PROGRESS', event });
+      }),
+    )
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Progress listener unavailable outside Tauri runtime; degrade cleanly.
+      });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [api]);
 
   const resetSessionAsyncState = useCallback((sessionId: string, mode: 'bump' | 'delete') => {
     const seqMaps = [
@@ -596,6 +809,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         seqMap.delete(sessionId);
       }
     }
+    activeOpIdsRef.current.delete(sessionId);
     inFlightInspectMapRef.current.delete(sessionId);
     inFlightAnalyticsMapRef.current.delete(sessionId);
     inFlightReloadRef.current.delete(sessionId);
@@ -704,6 +918,26 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
       analyticsSeqMapRef.current.set(sessionId, nextSeq);
       inFlightAnalyticsMapRef.current.set(sessionId, requestKey);
 
+      const previousOpId = activeOpIdsRef.current.get(sessionId)?.analytics;
+      if (previousOpId && supportsCancellation) {
+        void api.cancelRepositoryOperation?.(previousOpId, sessionId).catch(() => undefined);
+      }
+      const operationId = nextOperationId(sessionId, 'analytics');
+      setActiveSlotOpId(sessionId, 'analytics', operationId);
+      dispatch({
+        type: 'START_OPERATION',
+        sessionId,
+        slot: 'analytics',
+        operation: {
+          operationId,
+          operation: 'analytics',
+          stage: null,
+          processed: 0,
+          total: null,
+          elapsedMs: 0,
+        },
+      });
+
       try {
         const analyticsOptions: AnalyticsOptions = {
           limit: historyLimit,
@@ -712,7 +946,9 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           includeLineStats: true,
           ...(bypassCache ? { bypassCache: true } : {}),
         };
-        const analytics = await api.getContributorAnalytics(sessionId, analyticsOptions);
+        const analytics = supportsCancellation
+          ? await api.getContributorAnalytics(sessionId, analyticsOptions, operationId)
+          : await api.getContributorAnalytics(sessionId, analyticsOptions);
 
         if (analyticsSeqMapRef.current.get(sessionId) !== nextSeq) {
           return;
@@ -727,20 +963,36 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         void refreshCacheStatus(sessionId);
       } catch (err) {
         if (analyticsSeqMapRef.current.get(sessionId) === nextSeq) {
-          dispatch({
-            type: 'SET_ANALYTICS',
-            sessionId,
-            analytics: null,
-            error: normalizeAppError(err),
-          });
+          const appError = normalizeAppError(err);
+          if (appError.code === 'OperationCancelled') {
+            dispatch({
+              type: 'SET_ANALYTICS_CANCELLED',
+              sessionId,
+              cancelled: true,
+            });
+          } else {
+            dispatch({
+              type: 'SET_ANALYTICS',
+              sessionId,
+              analytics: null,
+              error: appError,
+            });
+          }
         }
       } finally {
+        clearActiveSlotOpId(sessionId, 'analytics', operationId);
+        dispatch({
+          type: 'FINISH_OPERATION',
+          sessionId,
+          slot: 'analytics',
+          operationId,
+        });
         if (analyticsSeqMapRef.current.get(sessionId) === nextSeq) {
           inFlightAnalyticsMapRef.current.delete(sessionId);
         }
       }
     },
-    [api, refreshCacheStatus],
+    [api, clearActiveSlotOpId, nextOperationId, refreshCacheStatus, setActiveSlotOpId, supportsCancellation],
   );
 
   const handleCompareReferences = useCallback(
@@ -831,7 +1083,8 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
     activeSession !== null &&
     (activeSession.activeView === 'overview' || activeSession.activeView === 'analytics') &&
     (activeSession.analytics === null || activeSession.analyticsStale) &&
-    activeSession.analyticsError === null;
+    activeSession.analyticsError === null &&
+    !activeSession.analyticsCancelled;
   const activeHistoryLimit = activeSession?.historyLimit ?? DEFAULT_LIMIT;
   const activeAnalyticsWindowLimit = activeSession?.analyticsWindowLimit ?? DEFAULT_LIMIT;
   const activeAnalyticsBypassCache = activeSession?.analyticsBypassCache ?? false;
@@ -889,13 +1142,23 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           referenceFilter: null,
         };
 
+        const openOpId = supportsCancellation
+          ? nextOperationId(opened.sessionId, 'open')
+          : undefined;
         const [history, graph] = await Promise.all([
-          api.getCommitHistory(opened.sessionId, initialOptions),
-          api.getCommitGraph(opened.sessionId, initialOptions),
+          openOpId !== undefined
+            ? api.getCommitHistory(opened.sessionId, initialOptions, openOpId)
+            : api.getCommitHistory(opened.sessionId, initialOptions),
+          openOpId !== undefined
+            ? api.getCommitGraph(opened.sessionId, initialOptions, openOpId)
+            : api.getCommitGraph(opened.sessionId, initialOptions),
         ]);
 
         if (seq !== openSeqRef.current) {
           if (!alreadyExisted) {
+            if (supportsCancellation) {
+              void api.cancelRepositoryOperation?.(null, opened.sessionId).catch(() => undefined);
+            }
             void api.closeRepository(opened.sessionId).catch(() => undefined);
           }
           return;
@@ -923,6 +1186,10 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           analyticsStale: true,
           analyticsBypassCache: false,
           analyticsError: null,
+          analyticsCancelled: false,
+          activeOperation: null,
+          activeOperations: {},
+          cancelledNotice: null,
           cacheStatus: null,
           cacheGeneration: 0,
           compareBaseRef: defaultRefs.baseRef,
@@ -951,7 +1218,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         }
       }
     },
-    [api, refreshCacheStatus, resetSessionAsyncState],
+    [api, nextOperationId, refreshCacheStatus, resetSessionAsyncState, supportsCancellation],
   );
 
   const handleBrowseDirectory = useCallback(async () => {
@@ -984,6 +1251,10 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
       const effectiveWindowLimit = preserveWindowLimit ?? nextLimit;
       const isUnfiltered =
         referenceFilter === null && includeRemoteBranches && includeTags;
+      const previousOpId = activeOpIdsRef.current.get(sessionId)?.refresh;
+      if (previousOpId && supportsCancellation) {
+        void api.cancelRepositoryOperation?.(previousOpId, sessionId).catch(() => undefined);
+      }
       const nextSeq = ++requestSeqRef.current;
       reloadSeqMapRef.current.set(sessionId, nextSeq);
       loadMoreSeqMapRef.current.set(sessionId, ++requestSeqRef.current);
@@ -991,6 +1262,21 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
       inFlightLoadMoreRef.current.delete(sessionId);
       setLoadingMoreSessions((prev) => deleteSessionFromSet(prev, sessionId));
 
+      const operationId = nextOperationId(sessionId, 'refresh');
+      setActiveSlotOpId(sessionId, 'refresh', operationId);
+      dispatch({
+        type: 'START_OPERATION',
+        sessionId,
+        slot: 'refresh',
+        operation: {
+          operationId,
+          operation: 'refresh',
+          stage: null,
+          processed: 0,
+          total: null,
+          elapsedMs: 0,
+        },
+      });
       setRefreshingSessions((prev) => addSessionToSet(prev, sessionId));
       dispatch({ type: 'SET_SESSION_ERROR', sessionId, error: null });
 
@@ -1004,9 +1290,17 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         };
 
         const [history, graph, summary] = await Promise.all([
-          api.getCommitHistory(sessionId, options),
-          api.getCommitGraph(sessionId, options),
-          refreshSummary ? api.getRepositorySummary(sessionId, nextLimit) : Promise.resolve(null),
+          supportsCancellation
+            ? api.getCommitHistory(sessionId, options, operationId)
+            : api.getCommitHistory(sessionId, options),
+          supportsCancellation
+            ? api.getCommitGraph(sessionId, options, operationId)
+            : api.getCommitGraph(sessionId, options),
+          refreshSummary
+            ? supportsCancellation
+              ? api.getRepositorySummary(sessionId, nextLimit, operationId)
+              : api.getRepositorySummary(sessionId, nextLimit)
+            : Promise.resolve(null),
         ]);
 
         if (reloadSeqMapRef.current.get(sessionId) !== nextSeq) {
@@ -1050,13 +1344,29 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         void refreshCacheStatus(sessionId);
       } catch (err) {
         if (reloadSeqMapRef.current.get(sessionId) === nextSeq) {
-          dispatch({
-            type: 'SET_SESSION_ERROR',
-            sessionId,
-            error: normalizeAppError(err),
-          });
+          const appError = normalizeAppError(err);
+          if (appError.code === 'OperationCancelled') {
+            dispatch({
+              type: 'SET_CANCELLED_NOTICE',
+              sessionId,
+              notice: 'Repository refresh was cancelled. Loaded history remains intact.',
+            });
+          } else {
+            dispatch({
+              type: 'SET_SESSION_ERROR',
+              sessionId,
+              error: appError,
+            });
+          }
         }
       } finally {
+        clearActiveSlotOpId(sessionId, 'refresh', operationId);
+        dispatch({
+          type: 'FINISH_OPERATION',
+          sessionId,
+          slot: 'refresh',
+          operationId,
+        });
         if (
           !reloadSeqMapRef.current.has(sessionId) ||
           reloadSeqMapRef.current.get(sessionId) === nextSeq
@@ -1066,7 +1376,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         }
       }
     },
-    [api, refreshCacheStatus],
+    [api, clearActiveSlotOpId, nextOperationId, refreshCacheStatus, setActiveSlotOpId, supportsCancellation],
   );
 
   const handleLoadMoreCommits = useCallback(async () => {
@@ -1104,22 +1414,52 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
     setLoadingMoreSessions((prev) => addSessionToSet(prev, sessionId));
     dispatch({ type: 'SET_SESSION_ERROR', sessionId, error: null });
 
+    const operationId = nextOperationId(sessionId, 'loadMore');
+    setActiveSlotOpId(sessionId, 'loadMore', operationId);
+    dispatch({
+      type: 'START_OPERATION',
+      sessionId,
+      slot: 'loadMore',
+      operation: {
+        operationId,
+        operation: 'loadMore',
+        stage: null,
+        processed: 0,
+        total: null,
+        elapsedMs: 0,
+      },
+    });
+
+    const cursor =
+      typeof tab.history.nextCursor === 'string' && tab.history.nextCursor.trim().length > 0
+        ? tab.history.nextCursor
+        : null;
+    const requestOffset =
+      typeof tab.history.nextOffset === 'number' ? tab.history.nextOffset : currentCount;
+    const historyPageOptions: HistoryOptions = {
+      limit: pageSize,
+      offset: requestOffset,
+      includeRemoteBranches: tab.includeRemoteBranches,
+      includeTags: tab.includeTags,
+      referenceFilter: tab.selectedReference,
+      ...(cursor ? { cursor } : {}),
+    };
+    const graphOptions: HistoryOptions = {
+      limit: currentCount + pageSize,
+      offset: 0,
+      includeRemoteBranches: tab.includeRemoteBranches,
+      includeTags: tab.includeTags,
+      referenceFilter: tab.selectedReference,
+    };
+
     try {
       const [page, graph] = await Promise.all([
-        api.getCommitHistory(sessionId, {
-          limit: pageSize,
-          offset: currentCount,
-          includeRemoteBranches: tab.includeRemoteBranches,
-          includeTags: tab.includeTags,
-          referenceFilter: tab.selectedReference,
-        }),
-        api.getCommitGraph(sessionId, {
-          limit: currentCount + pageSize,
-          offset: 0,
-          includeRemoteBranches: tab.includeRemoteBranches,
-          includeTags: tab.includeTags,
-          referenceFilter: tab.selectedReference,
-        }),
+        supportsCancellation
+          ? api.getCommitHistory(sessionId, historyPageOptions, operationId)
+          : api.getCommitHistory(sessionId, historyPageOptions),
+        supportsCancellation
+          ? api.getCommitGraph(sessionId, graphOptions, operationId)
+          : api.getCommitGraph(sessionId, graphOptions),
       ]);
 
       if (
@@ -1131,6 +1471,27 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
 
       const latestTab = sessionsRef.current.find((s) => s.sessionId === sessionId);
       if (!latestTab) {
+        return;
+      }
+
+      if (page.cursorStale === true) {
+        clearActiveSlotOpId(sessionId, 'loadMore', operationId);
+        dispatch({
+          type: 'FINISH_OPERATION',
+          sessionId,
+          slot: 'loadMore',
+          operationId,
+        });
+        inFlightLoadMoreRef.current.delete(sessionId);
+        setLoadingMoreSessions((prev) => deleteSessionFromSet(prev, sessionId));
+        await reloadSession(
+          sessionId,
+          latestTab.historyLimit,
+          latestTab.includeRemoteBranches,
+          latestTab.includeTags,
+          latestTab.selectedReference,
+          true,
+        );
         return;
       }
 
@@ -1170,13 +1531,29 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         loadMoreSeqMapRef.current.get(sessionId) === nextLoadMoreSeq &&
         (reloadSeqMapRef.current.get(sessionId) ?? 0) === expectedReloadSeq
       ) {
-        dispatch({
-          type: 'SET_SESSION_ERROR',
-          sessionId,
-          error: normalizeAppError(err),
-        });
+        const appError = normalizeAppError(err);
+        if (appError.code === 'OperationCancelled') {
+          dispatch({
+            type: 'SET_CANCELLED_NOTICE',
+            sessionId,
+            notice: 'Loading more commits was cancelled. Loaded history remains intact.',
+          });
+        } else {
+          dispatch({
+            type: 'SET_SESSION_ERROR',
+            sessionId,
+            error: appError,
+          });
+        }
       }
     } finally {
+      clearActiveSlotOpId(sessionId, 'loadMore', operationId);
+      dispatch({
+        type: 'FINISH_OPERATION',
+        sessionId,
+        slot: 'loadMore',
+        operationId,
+      });
       if (
         !loadMoreSeqMapRef.current.has(sessionId) ||
         loadMoreSeqMapRef.current.get(sessionId) === nextLoadMoreSeq
@@ -1188,16 +1565,23 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   }, [
     activeSessionId,
     api,
+    clearActiveSlotOpId,
     loadingMoreSessions,
+    nextOperationId,
     refreshCacheStatus,
     refreshingSessions,
     reloadSession,
+    setActiveSlotOpId,
+    supportsCancellation,
   ]);
 
   const handleCloseSession = useCallback(
     async (sessionId: string) => {
       resetSessionAsyncState(sessionId, 'delete');
       dispatch({ type: 'CLOSE_SESSION', sessionId });
+      if (typeof api.cancelRepositoryOperation === 'function') {
+        void api.cancelRepositoryOperation(null, sessionId).catch(() => undefined);
+      }
       try {
         await api.closeRepository(sessionId);
       } catch {
@@ -1247,6 +1631,34 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
     }
     dispatch({ type: 'SET_SESSION_ERROR', sessionId: activeSessionId, error: null });
   }, [activeSessionId]);
+  const handleDismissCancelledNotice = useCallback(() => {
+    if (!activeSessionId) {
+      return;
+    }
+    dispatch({ type: 'SET_CANCELLED_NOTICE', sessionId: activeSessionId, notice: null });
+  }, [activeSessionId]);
+  const cancelSessionOperationSlot = useCallback(
+    (slot: TrackedOperationSlot) => {
+      if (!activeSessionId || typeof api.cancelRepositoryOperation !== 'function') {
+        return;
+      }
+      const opId = activeOpIdsRef.current.get(activeSessionId)?.[slot] ?? null;
+      if (!opId) {
+        return;
+      }
+      void api.cancelRepositoryOperation(opId, activeSessionId).catch(() => undefined);
+    },
+    [activeSessionId, api],
+  );
+  const handleCancelRefresh = useCallback(() => {
+    cancelSessionOperationSlot('refresh');
+  }, [cancelSessionOperationSlot]);
+  const handleCancelLoadMore = useCallback(() => {
+    cancelSessionOperationSlot('loadMore');
+  }, [cancelSessionOperationSlot]);
+  const handleCancelAnalytics = useCallback(() => {
+    cancelSessionOperationSlot('analytics');
+  }, [cancelSessionOperationSlot]);
   const handleBrowseClick = useCallback(() => {
     void handleBrowseDirectory();
   }, [handleBrowseDirectory]);
@@ -1691,6 +2103,25 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
             </div>
           ) : null}
 
+          {activeSession.cancelledNotice ? (
+            <div style={{ padding: '10px 14px 0' }}>
+              <div className="banner banner-notice" role="status">
+                <div className="banner-content">
+                  <span>{activeSession.cancelledNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  aria-label="Dismiss cancelled notice"
+                  onClick={handleDismissCancelledNotice}
+                  style={{ minHeight: 24, padding: '2px 6px' }}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           <WorkspaceHeader
             summary={activeSession.summary}
             visibleCommitCount={activeSession.history.visibleCommitCount}
@@ -1699,6 +2130,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
             selectedReference={activeSession.selectedReference}
             historyLimit={activeSession.historyLimit}
             isRefreshing={isActiveRefreshing}
+            activeOperation={activeSession.activeOperations.refresh ?? null}
             cacheStatus={activeSession.cacheStatus}
             isClearingCache={isActiveClearingCache}
             activeView={activeSession.activeView}
@@ -1707,6 +2139,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
             onSelectView={handleSelectView}
             onChangeHistoryLimit={handleChangeHistoryLimit}
             onRefresh={handleRefreshSession}
+            onCancelOperation={supportsCancellation ? handleCancelRefresh : undefined}
             onForceRefresh={handleForceRefreshSession}
             onClearCache={handleClearRepositoryCache}
           />
@@ -1739,10 +2172,12 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
                 includeTags={activeSession.includeTags}
                 isLoadingMore={isActiveLoadingMore}
                 isRefreshing={isActiveRefreshing}
+                loadMoreProgress={activeSession.activeOperations.loadMore ?? null}
                 onToggleRemoteBranches={handleToggleRemoteBranches}
                 onToggleTags={handleToggleTags}
                 onSelectCommit={handleSelectCommit}
                 onLoadMore={handleLoadMoreClick}
+                onCancelLoadMore={supportsCancellation ? handleCancelLoadMore : undefined}
               />
 
               <CommitDetailPanel
@@ -1772,10 +2207,13 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
                 analytics={activeSession.analytics}
                 isLoading={isActiveAnalyticsLoading}
                 error={activeSession.analyticsError}
+                isCancelled={activeSession.analyticsCancelled}
+                operationProgress={activeSession.activeOperations.analytics ?? null}
                 historyLimit={activeAnalyticsWindowLimit}
                 cacheStatus={activeSession.cacheStatus}
                 isClearingCache={isActiveClearingCache}
                 onRetry={handleRetryAnalytics}
+                onCancel={supportsCancellation ? handleCancelAnalytics : undefined}
                 onNavigateView={handleSelectView}
                 onForceRefresh={handleForceRefreshSession}
                 onClearCache={handleClearRepositoryCache}
@@ -1814,9 +2252,12 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
                 analytics={activeSession.analytics}
                 isLoading={isActiveAnalyticsLoading}
                 error={activeSession.analyticsError}
+                isCancelled={activeSession.analyticsCancelled}
+                operationProgress={activeSession.activeOperations.analytics ?? null}
                 historyLimit={activeAnalyticsWindowLimit}
                 cacheStatus={activeSession.cacheStatus}
                 onRetry={handleRetryAnalytics}
+                onCancel={supportsCancellation ? handleCancelAnalytics : undefined}
                 onForceRefresh={handleForceRefreshSession}
               />
             </div>

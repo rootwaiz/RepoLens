@@ -6,9 +6,9 @@
 
 By transforming commit histories, branches, tags, diffs, and contributor activity into a fast, interactive desktop workspace, RepoLens helps developers understand not only what changed, but how their codebase evolved over time.
 
-> **Status: `v0.2.0` Release**
+> **Status: `v0.3.0` Release**
 >
-> Phases 1–4 and the `v0.2.0` milestone are implemented across the Rust analysis core (`crates/repolens-core`), Tauri 2 desktop runtime (`src-tauri`), and React 19 + TypeScript workspace (`src`). RepoLens delivers read-only local repository inspection, interactive commit graph visualization with paginated history loading, commit/diff inspection, branch comparison, contributor analytics with UTC cadence and bounded file/extension hotspots, and persistent local SQLite caching stored outside target repositories.
+> Phases 1–4 and the `v0.3.0` **Large Repository Support & Incremental History** milestone are implemented across the Rust analysis core (`crates/repolens-core`), Tauri 2 desktop runtime (`src-tauri`), and React 19 + TypeScript workspace (`src`). RepoLens delivers read-only local repository inspection, interactive commit graph visualization with `EDGE_BUCKET_SIZE = 32` SVG virtualization and `"rlc1:"` cursor-based incremental history pagination, cooperative background cancellation with real measurable progress reporting, non-blocking multi-session execution, commit/diff inspection, branch comparison, contributor analytics with UTC cadence and bounded file/extension hotspots, and persistent local SQLite caching stored outside target repositories.
 
 ---
 
@@ -25,7 +25,9 @@ RepoLens makes that history accessible through a dedicated Rust Git analysis eng
 ## Features
 
 - [x] **Local Git repository exploration (`git2`)**: Open standard working trees, bare repositories, shallow clones, detached `HEAD` states, and unborn/empty repositories across multi-tab sessions.
-- [x] **Interactive SVG commit graph visualization**: Deterministic topological lane assignment, first-parent continuity, merge/boundary routing, row-sliced virtualization, pan/zoom/fit controls, keyboard navigation (`Split`, `Graph`, and `List` modes), and incremental paginated history loading with continuous graph reconstruction (`offset`, `hasMore`, `nextOffset`).
+- [x] **Interactive SVG commit graph visualization**: Deterministic Fenwick-tree topological lane assignment, first-parent continuity, merge/boundary routing, `EDGE_BUCKET_SIZE = 32` interval-indexed SVG edge virtualization, memoized row/edge layers, `requestAnimationFrame`-throttled drag panning, `O(1)` keyboard navigation (`Split`, `Graph`, and `List` modes), and incremental cursor-based pagination (`HistoryOptions.cursor`, `"rlc1:"` `HistoryCursor`, `nextCursor`, `cursorStale` auto-reset, backward-compatible `offset`) with continuous graph reconstruction that preserves viewport pan/zoom and commit selection.
+- [x] **Cooperative cancellation & measurable progress reporting**: Thread-safe `CancellationFlag` and throttled `OperationProgress` / `OperationStage` telemetry in `repolens-core`, `OperationRegistry` + RAII `OperationGuard` session/batch tracking and `cancel_repository_operation` IPC in `src-tauri`, live `"repolens://operation-progress"` event streaming with zero fake percentages, non-blocking multi-session isolation, SQLite `indexing_runs` `'cancelled'` rollback safety, and React Cancel/retry controls in header, history pagination, and analytics views.
+- [x] **Multi-scale fixtures & reproducible benchmarks**: Deterministic synthetic Git fixtures (`crates/repolens-core/tests/common/mod.rs` across `100`–`50,000` commits), zero-dependency Rust benchmark runner (`crates/repolens-core/examples/bench_repolens.rs`), and frontend canvas virtualization micro-benchmarks (`tests/graphPerf.test.tsx`) documented in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 - [x] **Branch, tag, and remote-tracking explorer**: Live reference filtering, remote-branch and tag visibility toggles, commit search (message, author, email, full/short OID), and merge-only filtering.
 - [x] **Commit inspection and metadata**: Full and short commit hashes, clickable parent links, reference decorations, author/committer timestamps with original timezone offsets, and baseline comparison mode (`parent`, `firstParent`, `emptyTree`).
 - [x] **Bounded file-level diff viewer**: Unified hunks with old/new line numbers, rename/copy detection, binary file detection, collapsible file cards, and configurable safeguards (`200` files, `20,000` lines, and `2 MiB` default commit limits; `512 KiB` / `4,000` lines per file).
@@ -81,7 +83,7 @@ RepoLens separates pure Git analysis, native desktop IPC, and UI rendering acros
 
 | Layer / Technology | Package / Version | Purpose |
 |---|---|---|
-| Rust Core Engine | `repolens-core` `0.2.0` (Edition 2021) | Pure Git inspection, traversal, graph layout, diff, comparison, analytics, and local caching |
+| Rust Core Engine | `repolens-core` `0.3.0` (Edition 2021) | Pure Git inspection, cursor pagination, cooperative cancellation, measurable progress, graph layout, diff, comparison, analytics, and local caching |
 | Git Library | `git2` `0.22` (`default-features = false`) | Offline, read-only local Git object, reference, revwalk, and tree diff access |
 | Serialization & Errors | `serde` `1`, `serde_json` `1`, `thiserror` `2` | Strongly typed Rust/IPC DTOs, cache payload serialization, and structured `ErrorCode` mapping |
 | Desktop Runtime | `Tauri` `2.13.1` (`src-tauri`) | Cross-platform desktop shell, `AppState` UUID session registry, `spawn_blocking` IPC, native folder dialog (`tauri-plugin-dialog` `2.9.0`) |
@@ -105,30 +107,35 @@ RepoLens
 │   │   ├── inspection/                   Collapsible unified diff viewer
 │   │   ├── compare/                      Branch & reference comparison view
 │   │   └── analytics/                    Contributor leaderboard & UTC timelines
-│   ├── services/tauriClient.ts           Typed Tauri IPC wrapper (12 commands)
+│   ├── services/tauriClient.ts           Typed Tauri IPC wrapper (13 commands + progress listener)
 │   └── types/repository.ts               Mirrored camelCase TypeScript contracts
 │
 ├── src-tauri/                            (Tauri 2 Desktop Runtime)
 │   ├── capabilities/default.json         Minimal window permissions (core:default, dialog:allow-open)
 │   ├── tauri.conf.json                   Window configuration, CSP, and native bundler settings
 │   └── src/
-│       ├── state/sessions.rs             Thread-safe UUID -> canonical PathBuf session registry
+│       ├── state/
+│       │   ├── operations.rs             Thread-safe OperationRegistry & RAII OperationGuard
+│       │   └── sessions.rs             Thread-safe UUID -> canonical PathBuf session registry
 │       ├── commands/                     Async IPC handlers offloading work via spawn_blocking
 │       └── error.rs                      Structured AppError serialization
 │
 └── crates/repolens-core/                 (Pure Rust Git Engine — zero Tauri/React deps)
+    ├── examples/bench_repolens.rs        Reproducible multi-scale Rust core benchmark runner
+    ├── tests/common/mod.rs               Synthetic Git repository fixtures (100–50,000 commits)
     └── src/
         ├── cache/                        SqliteCache, SHA-256 fingerprint invalidation, WAL & LRU eviction
+        ├── progress.rs                   CancellationFlag, OperationStage & OperationProgress monitor
         ├── repository/loader.rs          Path canonicalization, repo discovery, HEAD resolution
         ├── git/
         │   ├── references.rs             Local branches, remote branches, lightweight/annotated tags
-        │   ├── history.rs                Bounded/paginated topological revwalk & repository summaries
+        │   ├── history.rs                Cursor-paginated topological revwalk, page merge & summaries
         │   ├── graph.rs                  Deterministic lane allocator, merge routing & boundary stubs
         │   ├── diff.rs                   Bounded diffs, rename/copy detection, binary/blob guards
         │   ├── comparison.rs             Merge-base & ahead/behind reference comparison
         │   └── analytics.rs              Email normalization, UTC buckets, 7x24 cadence & bounded hotspots
-        ├── models/                       Serializable DTOs and safeguard constants
-        └── errors.rs                     CoreError & 10-variant ErrorCode catalog
+        ├── models/                       Serializable DTOs, HistoryCursor & safeguard constants
+        └── errors.rs                     CoreError & 11-variant ErrorCode catalog
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/TECHNICAL_SPEC.md](docs/TECHNICAL_SPEC.md), and [docs/GRAPH_ENGINE.md](docs/GRAPH_ENGINE.md) for full architectural and protocol documentation.
@@ -244,6 +251,7 @@ pnpm tauri build
 |---|---|---|
 | `v0.1.0` | Repository foundation, `git2` core engine, interactive SVG commit graph, commit inspection & bounded diff viewer, overview, branch comparison, contributor analytics, and accessibility polish | Implemented |
 | `v0.2.0` | Persistent SQLite local caching (`rusqlite` `0.44` bundled), cache status & clear controls, paginated commit history loading with continuous graph reconstruction, and extended repository insights (UTC temporal cadence & bounded file/extension hotspots) | Implemented |
+| `v0.3.0` | Large repository support & incremental history: `"rlc1:"` fingerprint/scope-bound cursor pagination with stale recovery, `EDGE_BUCKET_SIZE = 32` SVG virtualization & RAF drag throttling, cooperative background cancellation (`OperationRegistry`, `cancel_repository_operation`, SQLite `'cancelled'` safety) & real measurable progress (`repolens://operation-progress`), synthetic multi-scale fixtures, and Rust/frontend benchmark suites | Implemented |
 | `v1.0.0` | Stable cross-platform packaged releases and expanded workflow polish | Planned |
 
 ## Documentation
@@ -251,6 +259,8 @@ pnpm tauri build
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [IPC & Data Model Technical Spec](docs/TECHNICAL_SPEC.md)
 - [Commit Graph Engine Deep Dive](docs/GRAPH_ENGINE.md)
+- [Benchmarks & Performance Report](docs/BENCHMARKS.md)
+- [ADR 0005: Cursor Pagination, Cancellation & Graph Virtualization](docs/adr/0005-cursor-pagination-cancellation-virtualization.md)
 - [Developer Architecture Guide](docs/CONTRIBUTING.md)
 - [Licensing Policy & Migration Notes](docs/LICENSING.md)
 - [Changelog](CHANGELOG.md)

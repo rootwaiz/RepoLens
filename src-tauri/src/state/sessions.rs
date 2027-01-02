@@ -6,6 +6,7 @@ use repolens_core::{ErrorCode, SqliteCache};
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::state::operations::OperationRegistry;
 
 /// Metadata stored per opened repository session.
 #[derive(Debug, Clone)]
@@ -109,6 +110,7 @@ fn build_sqlite_cache(cache_dir: Option<PathBuf>) -> Option<SqliteCache> {
 #[derive(Default)]
 pub struct AppState {
     pub sessions: RepositorySessionRegistry,
+    pub operations: OperationRegistry,
     cache: RwLock<Option<SqliteCache>>,
 }
 
@@ -122,6 +124,7 @@ impl AppState {
     pub fn with_cache_dir(cache_dir: Option<PathBuf>) -> Self {
         Self {
             sessions: RepositorySessionRegistry::new(),
+            operations: OperationRegistry::new(),
             cache: RwLock::new(build_sqlite_cache(cache_dir)),
         }
     }

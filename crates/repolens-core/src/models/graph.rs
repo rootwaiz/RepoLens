@@ -52,5 +52,9 @@ pub struct CommitGraph {
     #[serde(default)]
     pub has_more: bool,
     #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub cursor_stale: bool,
+    #[serde(default)]
     pub cache_hit: Option<bool>,
 }

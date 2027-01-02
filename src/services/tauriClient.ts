@@ -1,9 +1,11 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 
 import type {
   AnalyticsOptions,
   CacheClearResult,
+  CancelOperationResult,
   CommitDetail,
   CommitDiff,
   CommitGraph,
@@ -13,6 +15,7 @@ import type {
   DiffOptions,
   HistoryOptions,
   OpenedSessionDto,
+  OperationProgressEvent,
   ReferenceComparison,
   ReferencesSnapshot,
   RepositoryCacheStatus,
@@ -23,10 +26,22 @@ export interface RepoLensApi {
   pickRepositoryDirectory: () => Promise<string | null>;
   openRepository: (path: string) => Promise<OpenedSessionDto>;
   closeRepository: (sessionId: string) => Promise<void>;
-  getRepositorySummary: (sessionId: string, limit?: number) => Promise<RepositorySummary>;
+  getRepositorySummary: (
+    sessionId: string,
+    limit?: number,
+    operationId?: string,
+  ) => Promise<RepositorySummary>;
   getReferences: (sessionId: string) => Promise<ReferencesSnapshot>;
-  getCommitHistory: (sessionId: string, options?: HistoryOptions) => Promise<CommitHistory>;
-  getCommitGraph: (sessionId: string, options?: HistoryOptions) => Promise<CommitGraph>;
+  getCommitHistory: (
+    sessionId: string,
+    options?: HistoryOptions,
+    operationId?: string,
+  ) => Promise<CommitHistory>;
+  getCommitGraph: (
+    sessionId: string,
+    options?: HistoryOptions,
+    operationId?: string,
+  ) => Promise<CommitGraph>;
   getCommitDetail: (
     sessionId: string,
     commitOid: string,
@@ -46,12 +61,20 @@ export interface RepoLensApi {
   getContributorAnalytics: (
     sessionId: string,
     options?: AnalyticsOptions,
+    operationId?: string,
   ) => Promise<ContributorAnalytics>;
   getCacheStatus: (sessionId: string) => Promise<RepositoryCacheStatus>;
   clearRepositoryCache: (
     sessionId?: string | null,
     clearAll?: boolean,
   ) => Promise<CacheClearResult>;
+  cancelRepositoryOperation?: (
+    operationId?: string | null,
+    sessionId?: string | null,
+  ) => Promise<CancelOperationResult>;
+  onOperationProgress?: (
+    handler: (event: OperationProgressEvent) => void,
+  ) => Promise<() => void>;
 }
 
 function assertTauriRuntime(): void {
@@ -89,11 +112,16 @@ export const tauriRepoLensApi: RepoLensApi = {
     return invoke<void>('close_repository', { sessionId });
   },
 
-  async getRepositorySummary(sessionId: string, limit?: number): Promise<RepositorySummary> {
+  async getRepositorySummary(
+    sessionId: string,
+    limit?: number,
+    operationId?: string,
+  ): Promise<RepositorySummary> {
     assertTauriRuntime();
     return invoke<RepositorySummary>('get_repository_summary', {
       sessionId,
       limit: limit ?? null,
+      operationId: operationId ?? null,
     });
   },
 
@@ -102,19 +130,29 @@ export const tauriRepoLensApi: RepoLensApi = {
     return invoke<ReferencesSnapshot>('get_references', { sessionId });
   },
 
-  async getCommitHistory(sessionId: string, options?: HistoryOptions): Promise<CommitHistory> {
+  async getCommitHistory(
+    sessionId: string,
+    options?: HistoryOptions,
+    operationId?: string,
+  ): Promise<CommitHistory> {
     assertTauriRuntime();
     return invoke<CommitHistory>('get_commit_history', {
       sessionId,
       options: options ?? null,
+      operationId: operationId ?? null,
     });
   },
 
-  async getCommitGraph(sessionId: string, options?: HistoryOptions): Promise<CommitGraph> {
+  async getCommitGraph(
+    sessionId: string,
+    options?: HistoryOptions,
+    operationId?: string,
+  ): Promise<CommitGraph> {
     assertTauriRuntime();
     return invoke<CommitGraph>('get_commit_graph', {
       sessionId,
       options: options ?? null,
+      operationId: operationId ?? null,
     });
   },
 
@@ -162,11 +200,13 @@ export const tauriRepoLensApi: RepoLensApi = {
   async getContributorAnalytics(
     sessionId: string,
     options?: AnalyticsOptions,
+    operationId?: string,
   ): Promise<ContributorAnalytics> {
     assertTauriRuntime();
     return invoke<ContributorAnalytics>('get_contributor_analytics', {
       sessionId,
       options: options ?? null,
+      operationId: operationId ?? null,
     });
   },
 
@@ -183,6 +223,26 @@ export const tauriRepoLensApi: RepoLensApi = {
     return invoke<CacheClearResult>('clear_repository_cache', {
       sessionId: sessionId ?? null,
       clearAll: clearAll ?? null,
+    });
+  },
+
+  async cancelRepositoryOperation(
+    operationId?: string | null,
+    sessionId?: string | null,
+  ): Promise<CancelOperationResult> {
+    assertTauriRuntime();
+    return invoke<CancelOperationResult>('cancel_repository_operation', {
+      operationId: operationId ?? null,
+      sessionId: sessionId ?? null,
+    });
+  },
+
+  async onOperationProgress(
+    handler: (event: OperationProgressEvent) => void,
+  ): Promise<() => void> {
+    assertTauriRuntime();
+    return listen<OperationProgressEvent>('repolens://operation-progress', (event) => {
+      handler(event.payload);
     });
   },
 };
