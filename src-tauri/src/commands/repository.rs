@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
 use repolens_core::{
-    build_commit_graph, discover_references, open_repository_at, read_commit_history,
-    summarize_repository, CommitGraph, CommitHistory, ErrorCode, HistoryOptions,
-    ReferencesSnapshot, RepositorySummary,
+    build_commit_graph, build_commit_graph_cached, discover_references, open_repository_at,
+    read_commit_history, read_commit_history_cached, summarize_repository,
+    summarize_repository_cached, CacheClearResult, CommitGraph, CommitHistory, ErrorCode,
+    HistoryOptions, ReferencesSnapshot, RepositoryCacheStatus, RepositorySummary, SqliteCache,
 };
 use serde::Serialize;
 use tauri::State;
@@ -27,6 +28,25 @@ fn parse_session_uuid(raw: &str) -> Result<Uuid, AppError> {
             "Invalid repository session identifier.",
         )
     })
+}
+
+fn resolve_session_path(session_id: &str, state: &AppState) -> Result<PathBuf, AppError> {
+    let uuid = parse_session_uuid(session_id)?;
+    state.sessions.resolve_path(uuid)
+}
+
+fn resolve_session_with_cache(
+    session_id: &str,
+    state: &AppState,
+) -> Result<(PathBuf, Option<SqliteCache>), AppError> {
+    let canonical_path = resolve_session_path(session_id, state)?;
+    let cache = state.cache()?;
+    Ok((canonical_path, cache))
+}
+
+enum CacheClearScope {
+    All(Option<PathBuf>),
+    Repository(PathBuf),
 }
 
 async fn run_blocking<T, F>(task: F) -> Result<T, AppError>
@@ -53,11 +73,18 @@ pub async fn open_repository(
         ));
     }
 
+    let cache = state.cache()?;
+
     let (canonical_path, summary) = run_blocking(move || {
         let opened = open_repository_at(&PathBuf::from(&trimmed)).map_err(AppError::from)?;
         let canonical = opened.canonical_root.clone();
-        let summary =
-            summarize_repository(&opened, &HistoryOptions::default()).map_err(AppError::from)?;
+        let summary = match cache.as_ref() {
+            Some(sqlite_cache) => {
+                summarize_repository_cached(&opened, &HistoryOptions::default(), sqlite_cache)
+            }
+            None => summarize_repository(&opened, &HistoryOptions::default()),
+        }
+        .map_err(AppError::from)?;
         Ok((canonical, summary))
     })
     .await?;
@@ -90,8 +117,7 @@ pub async fn get_repository_summary(
     limit: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<RepositorySummary, AppError> {
-    let uuid = parse_session_uuid(&session_id)?;
-    let canonical_path = state.sessions.resolve_path(uuid)?;
+    let (canonical_path, cache) = resolve_session_with_cache(&session_id, &state)?;
 
     run_blocking(move || {
         let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
@@ -99,7 +125,11 @@ pub async fn get_repository_summary(
             limit,
             ..HistoryOptions::default()
         };
-        summarize_repository(&opened, &options).map_err(AppError::from)
+        match cache.as_ref() {
+            Some(sqlite_cache) => summarize_repository_cached(&opened, &options, sqlite_cache),
+            None => summarize_repository(&opened, &options),
+        }
+        .map_err(AppError::from)
     })
     .await
 }
@@ -110,8 +140,7 @@ pub async fn get_references(
     session_id: String,
     state: State<'_, AppState>,
 ) -> Result<ReferencesSnapshot, AppError> {
-    let uuid = parse_session_uuid(&session_id)?;
-    let canonical_path = state.sessions.resolve_path(uuid)?;
+    let canonical_path = resolve_session_path(&session_id, &state)?;
 
     run_blocking(move || {
         let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
@@ -128,13 +157,16 @@ pub async fn get_commit_history(
     options: Option<HistoryOptions>,
     state: State<'_, AppState>,
 ) -> Result<CommitHistory, AppError> {
-    let uuid = parse_session_uuid(&session_id)?;
-    let canonical_path = state.sessions.resolve_path(uuid)?;
+    let (canonical_path, cache) = resolve_session_with_cache(&session_id, &state)?;
     let opts = options.unwrap_or_default();
 
     run_blocking(move || {
         let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
-        read_commit_history(&opened.repo, &opts).map_err(AppError::from)
+        match cache.as_ref() {
+            Some(sqlite_cache) => read_commit_history_cached(&opened, &opts, sqlite_cache),
+            None => read_commit_history(&opened.repo, &opts),
+        }
+        .map_err(AppError::from)
     })
     .await
 }
@@ -146,13 +178,79 @@ pub async fn get_commit_graph(
     options: Option<HistoryOptions>,
     state: State<'_, AppState>,
 ) -> Result<CommitGraph, AppError> {
-    let uuid = parse_session_uuid(&session_id)?;
-    let canonical_path = state.sessions.resolve_path(uuid)?;
+    let (canonical_path, cache) = resolve_session_with_cache(&session_id, &state)?;
     let opts = options.unwrap_or_default();
 
     run_blocking(move || {
         let opened = open_repository_at(&canonical_path).map_err(AppError::from)?;
-        build_commit_graph(&opened.repo, &opts).map_err(AppError::from)
+        match cache.as_ref() {
+            Some(sqlite_cache) => build_commit_graph_cached(&opened, &opts, sqlite_cache),
+            None => build_commit_graph(&opened.repo, &opts),
+        }
+        .map_err(AppError::from)
+    })
+    .await
+}
+
+/// Returns persistent SQLite cache diagnostics and storage usage for an active repository session.
+#[tauri::command]
+pub async fn get_cache_status(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<RepositoryCacheStatus, AppError> {
+    let (canonical_path, cache) = resolve_session_with_cache(&session_id, &state)?;
+
+    run_blocking(move || match cache {
+        Some(sqlite_cache) => Ok(sqlite_cache.status_for_repository(&canonical_path)),
+        None => Ok(RepositoryCacheStatus::default()),
+    })
+    .await
+}
+
+/// Clears cached SQLite entries for one repository session or across the entire cache database.
+#[tauri::command]
+pub async fn clear_repository_cache(
+    session_id: Option<String>,
+    clear_all: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<CacheClearResult, AppError> {
+    let scope = if clear_all == Some(true) {
+        let resolved = match session_id {
+            Some(raw) => Some(resolve_session_path(&raw, &state)?),
+            None => None,
+        };
+        CacheClearScope::All(resolved)
+    } else {
+        let raw = session_id.ok_or_else(|| {
+            AppError::new(
+                ErrorCode::InvalidRepository,
+                "Repository session identifier is required.",
+            )
+        })?;
+        CacheClearScope::Repository(resolve_session_path(&raw, &state)?)
+    };
+
+    let cache = state.cache()?;
+
+    run_blocking(move || match cache {
+        Some(sqlite_cache) => match scope {
+            CacheClearScope::All(resolved_path) => {
+                let mut cleared = sqlite_cache.clear_all().map_err(AppError::from)?;
+                if let Some(path) = resolved_path {
+                    cleared.status = sqlite_cache.status_for_repository(&path);
+                }
+                Ok(cleared)
+            }
+            CacheClearScope::Repository(path) => {
+                sqlite_cache.clear_repository(&path).map_err(AppError::from)
+            }
+        },
+        None => Ok(CacheClearResult {
+            cleared_history_entries: 0,
+            cleared_analytics_entries: 0,
+            cleared_repositories: 0,
+            status: RepositoryCacheStatus::default(),
+        }),
     })
     .await
 }

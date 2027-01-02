@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
-use repolens_core::ErrorCode;
+use repolens_core::{ErrorCode, SqliteCache};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -97,17 +97,52 @@ impl RepositorySessionRegistry {
     }
 }
 
+const CACHE_DB_FILENAME: &str = "repolens-cache.sqlite3";
+
+fn build_sqlite_cache(cache_dir: Option<PathBuf>) -> Option<SqliteCache> {
+    cache_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| SqliteCache::new(dir.join(CACHE_DB_FILENAME)))
+}
+
 /// Top-level Tauri managed application state.
 #[derive(Default)]
 pub struct AppState {
     pub sessions: RepositorySessionRegistry,
+    cache: RwLock<Option<SqliteCache>>,
 }
 
 impl AppState {
+    /// Creates an application state with persistent SQLite caching initially disabled.
     pub fn new() -> Self {
+        Self::with_cache_dir(None)
+    }
+
+    /// Creates an application state configured with an optional cache directory.
+    pub fn with_cache_dir(cache_dir: Option<PathBuf>) -> Self {
         Self {
             sessions: RepositorySessionRegistry::new(),
+            cache: RwLock::new(build_sqlite_cache(cache_dir)),
         }
+    }
+
+    /// Replaces or disables the active SQLite cache directory at runtime.
+    pub fn set_cache_dir(&self, cache_dir: Option<PathBuf>) -> Result<(), AppError> {
+        let mut guard = self
+            .cache
+            .write()
+            .map_err(|_| AppError::internal("Repository cache write lock is unavailable."))?;
+        *guard = build_sqlite_cache(cache_dir);
+        Ok(())
+    }
+
+    /// Returns a cloned handle to the configured SQLite cache, if caching is enabled.
+    pub fn cache(&self) -> Result<Option<SqliteCache>, AppError> {
+        let guard = self
+            .cache
+            .read()
+            .map_err(|_| AppError::internal("Repository cache read lock is unavailable."))?;
+        Ok(guard.clone())
     }
 }
 
@@ -139,5 +174,39 @@ mod tests {
         assert!(registry.remove(id_a1).expect("remove a"));
         assert!(!registry.remove(id_a1).expect("remove again"));
         assert!(registry.resolve_path(id_a1).is_err());
+    }
+
+    #[test]
+    fn configures_and_updates_sqlite_cache_directory() {
+        let default_state = AppState::new();
+        assert!(default_state.cache().expect("read default cache").is_none());
+
+        let empty_dir_state = AppState::with_cache_dir(Some(PathBuf::new()));
+        assert!(empty_dir_state
+            .cache()
+            .expect("read empty dir cache")
+            .is_none());
+
+        let dir_a = PathBuf::from("cache-root-a");
+        let dir_b = PathBuf::from("cache-root-b");
+
+        let state = AppState::with_cache_dir(Some(dir_a.clone()));
+        let cache_a = state
+            .cache()
+            .expect("read initial cache")
+            .expect("cache enabled");
+        assert_eq!(cache_a.db_path(), dir_a.join(CACHE_DB_FILENAME).as_path());
+
+        state
+            .set_cache_dir(Some(dir_b.clone()))
+            .expect("update cache dir");
+        let cache_b = state
+            .cache()
+            .expect("read updated cache")
+            .expect("cache still enabled");
+        assert_eq!(cache_b.db_path(), dir_b.join(CACHE_DB_FILENAME).as_path());
+
+        state.set_cache_dir(None).expect("disable cache");
+        assert!(state.cache().expect("read disabled cache").is_none());
     }
 }

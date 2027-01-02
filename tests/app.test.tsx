@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
 import type { RepoLensApi } from '../src/services/tauriClient';
 import type {
+  CacheClearResult,
   CommitDetail,
   CommitDiff,
   CommitGraph,
@@ -10,6 +11,7 @@ import type {
   ContributorAnalytics,
   OpenedSessionDto,
   ReferenceComparison,
+  RepositoryCacheStatus,
   RepositorySummary,
 } from '../src/types/repository';
 
@@ -439,6 +441,45 @@ function createFixtureApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
         ],
       }),
     ),
+    getCacheStatus: vi.fn(
+      async (): Promise<RepositoryCacheStatus> => ({
+        cacheAvailable: true,
+        schemaVersion: 1,
+        repositoryCached: false,
+        historyEntryCount: 0,
+        analyticsEntryCount: 0,
+        repositoryCacheBytes: 0,
+        totalCacheEntries: 0,
+        totalCacheBytes: 0,
+        maxCacheBytes: 64 * 1024 * 1024,
+        lastCachedAt: null,
+        lastHistorySource: null,
+        lastAnalyticsSource: null,
+        lastError: null,
+      }),
+    ),
+    clearRepositoryCache: vi.fn(
+      async (): Promise<CacheClearResult> => ({
+        clearedHistoryEntries: 0,
+        clearedAnalyticsEntries: 0,
+        clearedRepositories: 0,
+        status: {
+          cacheAvailable: true,
+          schemaVersion: 1,
+          repositoryCached: false,
+          historyEntryCount: 0,
+          analyticsEntryCount: 0,
+          repositoryCacheBytes: 0,
+          totalCacheEntries: 0,
+          totalCacheBytes: 0,
+          maxCacheBytes: 64 * 1024 * 1024,
+          lastCachedAt: null,
+          lastHistorySource: null,
+          lastAnalyticsSource: null,
+          lastError: null,
+        },
+      }),
+    ),
     ...overrides,
   };
 }
@@ -508,9 +549,7 @@ describe('RepoLens Phase 1 UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
 
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'RepoLens' })).toBeInTheDocument();
-    });
+    await screen.findByRole('button', { name: 'Refresh repository' });
 
     expect(screen.getByText('HEAD: main')).toBeInTheDocument();
     expect(screen.getByText('Local Branches (2)')).toBeInTheDocument();
@@ -838,7 +877,7 @@ describe('RepoLens Phase 1 UI', () => {
     render(<App api={api} />);
 
     fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
-    await screen.findByRole('heading', { name: 'RepoLens' });
+    await screen.findByRole('button', { name: 'Refresh repository' });
 
     // Commit detail & diff load for initially selected commit
     await waitFor(() => {
@@ -937,7 +976,7 @@ describe('RepoLens Phase 1 UI', () => {
     render(<App api={api} />);
 
     fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
-    await screen.findByRole('heading', { name: 'RepoLens' });
+    await screen.findByRole('button', { name: 'Refresh repository' });
 
     const viewTabs = screen.getByRole('tablist', { name: 'Repository views' });
     fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Analytics' }));
@@ -1008,7 +1047,7 @@ describe('RepoLens Phase 1 UI', () => {
     render(<App api={api} />);
 
     fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
-    await screen.findByRole('heading', { name: 'RepoLens' });
+    await screen.findByRole('button', { name: 'Refresh repository' });
 
     const viewTabs = screen.getByRole('tablist', { name: 'Repository views' });
     fireEvent.click(within(viewTabs).getByRole('tab', { name: 'Compare' }));
@@ -1027,7 +1066,7 @@ describe('RepoLens Phase 1 UI', () => {
 
     // Re-open the repository (reusing session-1) while the old compare is still pending
     fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
-    await screen.findByRole('heading', { name: 'RepoLens' });
+    await screen.findByRole('button', { name: 'Refresh repository' });
 
     const reopenedTabs = screen.getByRole('tablist', { name: 'Repository views' });
     fireEvent.click(within(reopenedTabs).getByRole('tab', { name: 'Compare' }));
@@ -1069,7 +1108,7 @@ describe('RepoLens Phase 1 UI', () => {
     render(<App api={api} />);
 
     fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
-    await screen.findByRole('heading', { name: 'RepoLens' });
+    await screen.findByRole('button', { name: 'Refresh repository' });
 
     const refreshButton = screen.getByRole('button', { name: 'Refresh repository' });
     fireEvent.click(refreshButton);
@@ -1084,7 +1123,7 @@ describe('RepoLens Phase 1 UI', () => {
 
     // Re-open the repository (reusing session-1) while the old reload is still pending
     fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
-    await screen.findByRole('heading', { name: 'RepoLens' });
+    await screen.findByRole('button', { name: 'Refresh repository' });
 
     const reopenedRefreshButton = screen.getByRole('button', { name: 'Refresh repository' });
     expect(reopenedRefreshButton).toBeEnabled();

@@ -2,13 +2,18 @@ pub mod commands;
 pub mod error;
 pub mod state;
 
-use state::AppState;
+use std::path::PathBuf;
 
-/// Attaches RepoLens plugins, managed state, and IPC command handlers to any Tauri runtime builder.
-pub fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+use state::AppState;
+use tauri::Manager;
+
+fn configure_common_builder<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    state: AppState,
+) -> tauri::Builder<R> {
     builder
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::new())
+        .manage(state)
         .invoke_handler(tauri::generate_handler![
             commands::repository::open_repository,
             commands::repository::close_repository,
@@ -16,11 +21,35 @@ pub fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
             commands::repository::get_references,
             commands::repository::get_commit_history,
             commands::repository::get_commit_graph,
+            commands::repository::get_cache_status,
+            commands::repository::clear_repository_cache,
             commands::inspection::get_commit_detail,
             commands::inspection::get_commit_diff,
             commands::inspection::compare_references,
             commands::inspection::get_contributor_analytics,
         ])
+}
+
+/// Attaches RepoLens plugins, managed state, and IPC command handlers to any Tauri runtime builder.
+pub fn configure_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    configure_common_builder(builder, AppState::new()).setup(|app| {
+        let cache_dir = app.path().app_cache_dir().ok();
+        if let Err(err) = app.state::<AppState>().set_cache_dir(cache_dir) {
+            eprintln!(
+                "[repolens] Failed to configure SQLite cache directory: {}",
+                err.message
+            );
+        }
+        Ok(())
+    })
+}
+
+/// Attaches RepoLens plugins, managed state, and IPC command handlers with an explicit cache directory.
+pub fn configure_builder_with_cache_dir<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    cache_dir: Option<PathBuf>,
+) -> tauri::Builder<R> {
+    configure_common_builder(builder, AppState::with_cache_dir(cache_dir))
 }
 
 /// Configures and launches the Tauri desktop application.
@@ -36,13 +65,16 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use git2::{Oid, Repository, Signature, Time};
     use repolens_core::{
-        CommitDetail, CommitDiff, CommitGraph, CommitHistory, ContributorAnalytics, ErrorCode,
-        ParentComparisonMode, ReferenceComparison, ReferencesSnapshot, RepositorySummary,
+        CacheClearResult, CacheEntrySource, CommitDetail, CommitDiff, CommitGraph, CommitHistory,
+        ContributorAnalytics, ErrorCode, ParentComparisonMode, ReferenceComparison,
+        ReferencesSnapshot, RepositoryCacheStatus, RepositorySummary, CACHE_SCHEMA_VERSION,
     };
     use serde::Deserialize;
-    use tauri::{http::HeaderMap, ipc::InvokeBody, Manager};
+    use tauri::{http::HeaderMap, ipc::InvokeBody};
     use tempfile::TempDir;
 
     use super::*;
@@ -80,11 +112,13 @@ mod tests {
         }
     }
 
-    fn build_mock_app() -> (
+    fn build_mock_app_with_cache_dir(
+        cache_dir: Option<PathBuf>,
+    ) -> (
         tauri::App<tauri::test::MockRuntime>,
         tauri::WebviewWindow<tauri::test::MockRuntime>,
     ) {
-        let app = configure_builder(tauri::test::mock_builder())
+        let app = configure_builder_with_cache_dir(tauri::test::mock_builder(), cache_dir)
             .build(tauri::generate_context!())
             .expect("build mock app with real context and capabilities");
 
@@ -95,6 +129,16 @@ mod tests {
         });
 
         (app, webview)
+    }
+
+    fn build_mock_app() -> (
+        TempDir,
+        tauri::App<tauri::test::MockRuntime>,
+        tauri::WebviewWindow<tauri::test::MockRuntime>,
+    ) {
+        let cache_dir = TempDir::new().expect("temp cache dir");
+        let (app, webview) = build_mock_app_with_cache_dir(Some(cache_dir.path().to_path_buf()));
+        (cache_dir, app, webview)
     }
 
     fn commit_files(
@@ -141,7 +185,7 @@ mod tests {
         repo.tag_lightweight("v0.1.0", c1_obj.as_object(), false)
             .expect("tag");
 
-        let (_app, webview) = build_mock_app();
+        let (_cache_dir, _app, webview) = build_mock_app();
 
         // 1. Reject invalid path via real IPC handler
         let invalid_err = tauri::test::get_ipc_response(
@@ -323,7 +367,7 @@ mod tests {
             .expect("v1.0.0 tag");
         repo.set_head("refs/heads/main").expect("set head");
 
-        let (_app, webview) = build_mock_app();
+        let (_cache_dir, _app, webview) = build_mock_app();
 
         let opened_body = tauri::test::get_ipc_response(
             &webview,
@@ -597,7 +641,7 @@ mod tests {
         )
         .expect("write shallow boundary");
 
-        let (_app, webview) = build_mock_app();
+        let (_cache_dir, _app, webview) = build_mock_app();
 
         let opened_body = tauri::test::get_ipc_response(
             &webview,
@@ -659,5 +703,789 @@ mod tests {
         assert_eq!(shallow_analytics.total_commits_analyzed, 1);
         assert!(shallow_analytics.line_stats_truncated);
         assert!(!shallow_analytics.line_stats_available);
+    }
+
+    #[test]
+    fn tauri_ipc_roundtrip_cache_lifecycle_bypass_clear_and_auto_invalidation() {
+        let dir_a = TempDir::new().expect("tempdir a");
+        let repo_a = Repository::init(dir_a.path()).expect("init repo a");
+        let c1 = commit_files(
+            &repo_a,
+            &[("README.md", b"# Repo A\n")],
+            "Repo A commit 1",
+            &[],
+            "Alice",
+            "alice@example.com",
+            1_709_208_000,
+        );
+        let c2 = commit_files(
+            &repo_a,
+            &[("README.md", b"# Repo A\nline 2\n")],
+            "Repo A commit 2",
+            &[c1],
+            "Alice",
+            "alice@example.com",
+            1_709_208_600,
+        );
+        repo_a
+            .reference("refs/heads/main", c2, true, "main")
+            .expect("main a");
+        repo_a.set_head("refs/heads/main").expect("head a");
+
+        let dir_b = TempDir::new().expect("tempdir b");
+        let repo_b = Repository::init(dir_b.path()).expect("init repo b");
+        let b1 = commit_files(
+            &repo_b,
+            &[("README.md", b"# Repo B\n")],
+            "Repo B commit 1",
+            &[],
+            "Bob",
+            "bob@example.com",
+            1_709_209_000,
+        );
+        repo_b
+            .reference("refs/heads/main", b1, true, "main")
+            .expect("main b");
+        repo_b.set_head("refs/heads/main").expect("head b");
+
+        let (cache_dir, _app, webview) = build_mock_app();
+
+        let opened_a: OpenedSessionPayload = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "open_repository",
+                serde_json::json!({ "path": dir_a.path().to_string_lossy() }),
+            ),
+        )
+        .expect("open repo a")
+        .deserialize()
+        .expect("deserialize opened a");
+
+        let opened_b: OpenedSessionPayload = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "open_repository",
+                serde_json::json!({ "path": dir_b.path().to_string_lossy() }),
+            ),
+        )
+        .expect("open repo b")
+        .deserialize()
+        .expect("deserialize opened b");
+
+        // Ensure SQLite DB file is placed inside the configured cache_dir, not inside Git repos.
+        assert!(cache_dir.path().join("repolens-cache.sqlite3").exists());
+        assert!(!dir_a.path().join("repolens-cache.sqlite3").exists());
+        assert!(!dir_b.path().join("repolens-cache.sqlite3").exists());
+
+        // 1. Custom limit misses on first call, then hits on second call.
+        let miss_history: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "options": { "limit": 50 }
+                }),
+            ),
+        )
+        .expect("first get_commit_history")
+        .deserialize()
+        .expect("deserialize miss history");
+        assert_eq!(miss_history.cache_hit, Some(false));
+        assert_eq!(miss_history.visible_commit_count, 2);
+
+        let hit_history: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "options": { "limit": 50 }
+                }),
+            ),
+        )
+        .expect("second get_commit_history")
+        .deserialize()
+        .expect("deserialize hit history");
+        assert_eq!(hit_history.cache_hit, Some(true));
+        assert_eq!(hit_history.commits, miss_history.commits);
+
+        // 2. bypassCache refreshes cleanly (cacheHit == false), then subsequent read hits again.
+        let bypass_history: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "options": { "limit": 50, "bypassCache": true }
+                }),
+            ),
+        )
+        .expect("bypassCache get_commit_history")
+        .deserialize()
+        .expect("deserialize bypass history");
+        assert_eq!(bypass_history.cache_hit, Some(false));
+
+        let hit_after_bypass: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "options": { "limit": 50 }
+                }),
+            ),
+        )
+        .expect("hit after bypass")
+        .deserialize()
+        .expect("deserialize hit after bypass");
+        assert_eq!(hit_after_bypass.cache_hit, Some(true));
+
+        // 3. get_cache_status reflects cached state without leaking raw OS paths.
+        let status_a: RepositoryCacheStatus = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_cache_status",
+                serde_json::json!({ "sessionId": opened_a.session_id }),
+            ),
+        )
+        .expect("get_cache_status")
+        .deserialize()
+        .expect("deserialize status a");
+        assert!(status_a.cache_available);
+        assert_eq!(status_a.schema_version, CACHE_SCHEMA_VERSION);
+        assert!(status_a.repository_cached);
+        assert!(status_a.history_entry_count >= 1);
+        assert!(status_a.repository_cache_bytes > 0);
+        assert_eq!(
+            status_a.last_history_source,
+            Some(CacheEntrySource::SqliteCache)
+        );
+        let status_json = serde_json::to_string(&status_a).expect("serialize status");
+        assert!(!status_json.contains(&cache_dir.path().to_string_lossy().to_string()));
+        assert!(!status_json.contains("repolens-cache.sqlite3"));
+        if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+            if !home.trim().is_empty() {
+                assert!(!status_json.contains(home.trim()));
+            }
+        }
+
+        // 4. clear_repository_cache per-repo clears only repo A while preserving repo B.
+        let cleared_a: CacheClearResult = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "clear_repository_cache",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "clearAll": false
+                }),
+            ),
+        )
+        .expect("clear repo a cache")
+        .deserialize()
+        .expect("deserialize cleared a");
+        assert!(cleared_a.cleared_history_entries >= 1);
+        assert!(!cleared_a.status.repository_cached);
+        assert_eq!(cleared_a.status.history_entry_count, 0);
+
+        let status_b: RepositoryCacheStatus = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_cache_status",
+                serde_json::json!({ "sessionId": opened_b.session_id }),
+            ),
+        )
+        .expect("status b after clearing a")
+        .deserialize()
+        .expect("deserialize status b");
+        assert!(status_b.repository_cached);
+        assert!(status_b.history_entry_count >= 1);
+
+        // 5. Validation errors for clear_repository_cache without sessionId or with invalid UUID.
+        let missing_sid_err = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "clear_repository_cache",
+                serde_json::json!({ "sessionId": null, "clearAll": false }),
+            ),
+        )
+        .expect_err("missing sessionId returns InvalidRepository");
+        let missing_sid_parsed: ErrorPayload =
+            serde_json::from_value(missing_sid_err).expect("deserialize missing sid err");
+        assert_eq!(missing_sid_parsed.code, ErrorCode::InvalidRepository);
+
+        let bad_sid_all_err = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "clear_repository_cache",
+                serde_json::json!({ "sessionId": "not-a-uuid", "clearAll": true }),
+            ),
+        )
+        .expect_err("invalid sessionId with clearAll returns InvalidRepository");
+        let bad_sid_all_parsed: ErrorPayload =
+            serde_json::from_value(bad_sid_all_err).expect("deserialize bad sid err");
+        assert_eq!(bad_sid_all_parsed.code, ErrorCode::InvalidRepository);
+
+        // 6. clearAll: true clears all repositories' cached entries.
+        let cleared_all: CacheClearResult = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "clear_repository_cache",
+                serde_json::json!({ "sessionId": null, "clearAll": true }),
+            ),
+        )
+        .expect("clear_all succeeds")
+        .deserialize()
+        .expect("deserialize clear all");
+        assert!(cleared_all.cleared_history_entries >= 1);
+        assert!(cleared_all.cleared_repositories >= 1);
+        assert_eq!(cleared_all.status.total_cache_entries, 0);
+        assert_eq!(cleared_all.status.total_cache_bytes, 0);
+
+        // 7. Auto-invalidation after creating a new commit in repo A.
+        let pre_commit_miss: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "options": null
+                }),
+            ),
+        )
+        .expect("warm history before new commit")
+        .deserialize()
+        .expect("deserialize pre commit miss");
+        assert_eq!(pre_commit_miss.cache_hit, Some(false));
+
+        let pre_commit_hit: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "options": null
+                }),
+            ),
+        )
+        .expect("hit history before new commit")
+        .deserialize()
+        .expect("deserialize pre commit hit");
+        assert_eq!(pre_commit_hit.cache_hit, Some(true));
+
+        let c3 = commit_files(
+            &repo_a,
+            &[("README.md", b"# Repo A\nline 2\nline 3\n")],
+            "Repo A commit 3",
+            &[c2],
+            "Alice",
+            "alice@example.com",
+            1_709_209_600,
+        );
+        repo_a
+            .reference("refs/heads/main", c3, true, "advance main")
+            .expect("advance main");
+
+        let post_commit_miss: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "options": null
+                }),
+            ),
+        )
+        .expect("get_commit_history auto-invalidates after new commit")
+        .deserialize()
+        .expect("deserialize post commit miss");
+        assert_eq!(post_commit_miss.cache_hit, Some(false));
+        assert_eq!(post_commit_miss.visible_commit_count, 3);
+        assert_eq!(post_commit_miss.commits[0].oid, c3.to_string());
+
+        let post_commit_hit: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened_a.session_id,
+                    "options": null
+                }),
+            ),
+        )
+        .expect("get_commit_history hits again after new commit")
+        .deserialize()
+        .expect("deserialize post commit hit");
+        assert_eq!(post_commit_hit.cache_hit, Some(true));
+        assert_eq!(post_commit_hit.visible_commit_count, 3);
+
+        // 8. Cross-session persistence: a fresh mock app sharing the same cache_dir hits SQLite.
+        let (_app_2, webview_2) =
+            build_mock_app_with_cache_dir(Some(cache_dir.path().to_path_buf()));
+        let reopened_a: OpenedSessionPayload = tauri::test::get_ipc_response(
+            &webview_2,
+            ipc_request(
+                "open_repository",
+                serde_json::json!({ "path": dir_a.path().to_string_lossy() }),
+            ),
+        )
+        .expect("reopen repo a in session 2")
+        .deserialize()
+        .expect("deserialize reopened a");
+        let cross_session_hit: CommitHistory = tauri::test::get_ipc_response(
+            &webview_2,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": reopened_a.session_id,
+                    "options": null
+                }),
+            ),
+        )
+        .expect("cross-session get_commit_history")
+        .deserialize()
+        .expect("deserialize cross-session hit");
+        assert_eq!(cross_session_hit.cache_hit, Some(true));
+        assert_eq!(cross_session_hit.visible_commit_count, 3);
+
+        // 9. Closed session rejects get_cache_status with RepositoryNotFound.
+        tauri::test::get_ipc_response(
+            &webview_2,
+            ipc_request(
+                "close_repository",
+                serde_json::json!({ "sessionId": reopened_a.session_id }),
+            ),
+        )
+        .expect("close session 2");
+        let closed_status_err = tauri::test::get_ipc_response(
+            &webview_2,
+            ipc_request(
+                "get_cache_status",
+                serde_json::json!({ "sessionId": reopened_a.session_id }),
+            ),
+        )
+        .expect_err("closed session get_cache_status returns RepositoryNotFound");
+        let closed_status_parsed: ErrorPayload =
+            serde_json::from_value(closed_status_err).expect("deserialize closed status err");
+        assert_eq!(closed_status_parsed.code, ErrorCode::RepositoryNotFound);
+    }
+
+    #[test]
+    fn tauri_ipc_roundtrip_paginated_commit_history_and_graph() {
+        let dir = TempDir::new().expect("tempdir");
+        let repo = Repository::init(dir.path()).expect("init repo");
+
+        let mut prev: Option<Oid> = None;
+        let mut expected_oids = Vec::new();
+        for i in 0..5 {
+            let parents: Vec<Oid> = prev.into_iter().collect();
+            let oid = commit_files(
+                &repo,
+                &[("file.txt", format!("step {i}\n").as_bytes())],
+                &format!("Commit {i}"),
+                &parents,
+                "Waiz",
+                "waiz@example.com",
+                1_709_210_000 + (i as i64) * 60,
+            );
+            expected_oids.push(oid.to_string());
+            prev = Some(oid);
+        }
+        let tip = prev.expect("tip commit");
+        repo.reference("refs/heads/main", tip, true, "main")
+            .expect("main");
+        repo.set_head("refs/heads/main").expect("head");
+
+        let (_cache_dir, _app, webview) = build_mock_app();
+        let opened: OpenedSessionPayload = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "open_repository",
+                serde_json::json!({ "path": dir.path().to_string_lossy() }),
+            ),
+        )
+        .expect("open_repository")
+        .deserialize()
+        .expect("deserialize opened");
+
+        let page_1: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": { "limit": 2, "offset": 0 }
+                }),
+            ),
+        )
+        .expect("page 1")
+        .deserialize()
+        .expect("deserialize page 1");
+        assert_eq!(page_1.commits.len(), 2);
+        assert_eq!(page_1.offset, 0);
+        assert!(page_1.has_more);
+        assert_eq!(page_1.next_offset, Some(2));
+        assert_eq!(page_1.cache_hit, Some(false));
+
+        let page_2: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": { "limit": 2, "offset": 2 }
+                }),
+            ),
+        )
+        .expect("page 2")
+        .deserialize()
+        .expect("deserialize page 2");
+        assert_eq!(page_2.commits.len(), 2);
+        assert_eq!(page_2.offset, 2);
+        assert!(page_2.has_more);
+        assert_eq!(page_2.next_offset, Some(4));
+        assert_eq!(page_2.cache_hit, Some(false));
+
+        let page_3: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": { "limit": 2, "offset": 4 }
+                }),
+            ),
+        )
+        .expect("page 3")
+        .deserialize()
+        .expect("deserialize page 3");
+        assert_eq!(page_3.commits.len(), 1);
+        assert_eq!(page_3.offset, 4);
+        assert!(!page_3.has_more);
+        assert_eq!(page_3.next_offset, None);
+
+        let page_2_cached: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": { "limit": 2, "offset": 2 }
+                }),
+            ),
+        )
+        .expect("page 2 cached")
+        .deserialize()
+        .expect("deserialize page 2 cached");
+        assert_eq!(page_2_cached.cache_hit, Some(true));
+        assert_eq!(page_2_cached.commits, page_2.commits);
+
+        let mut seen = HashSet::new();
+        for commit in page_1
+            .commits
+            .iter()
+            .chain(page_2.commits.iter())
+            .chain(page_3.commits.iter())
+        {
+            assert!(
+                seen.insert(commit.oid.clone()),
+                "duplicate OID across pages: {}",
+                commit.oid
+            );
+        }
+        let expected_set: HashSet<String> = expected_oids.into_iter().collect();
+        assert_eq!(seen, expected_set);
+
+        let partial_graph: CommitGraph = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_graph",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": { "limit": 4 }
+                }),
+            ),
+        )
+        .expect("partial graph")
+        .deserialize()
+        .expect("deserialize partial graph");
+        assert_eq!(partial_graph.nodes.len(), 4);
+        assert!(partial_graph.has_more);
+    }
+
+    #[test]
+    fn tauri_ipc_roundtrip_contributor_analytics_cadence_hotspots_and_cache_hit() {
+        let dir = TempDir::new().expect("tempdir");
+        let repo = Repository::init(dir.path()).expect("init repo");
+
+        // 2024-03-01 14:10:00 UTC (Friday, hour 14) and 2024-03-01 14:25:00 UTC
+        let c1 = commit_files(
+            &repo,
+            &[
+                ("README.md", b"# RepoLens\n"),
+                ("lib.rs", b"pub fn a() {}\n"),
+            ],
+            "Initial commit",
+            &[],
+            "Alice",
+            "alice@example.com",
+            1_709_302_200,
+        );
+        let c2 = commit_files(
+            &repo,
+            &[
+                ("README.md", b"# RepoLens\nupdated\n"),
+                ("lib.rs", b"pub fn a() {}\npub fn b() {}\n"),
+                ("main.rs", b"fn main() {}\n"),
+            ],
+            "Add main entrypoint",
+            &[c1],
+            "Bob",
+            "bob@example.com",
+            1_709_303_100,
+        );
+        repo.reference("refs/heads/main", c2, true, "main")
+            .expect("main");
+        repo.set_head("refs/heads/main").expect("head");
+
+        let (_cache_dir, _app, webview) = build_mock_app();
+        let opened: OpenedSessionPayload = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "open_repository",
+                serde_json::json!({ "path": dir.path().to_string_lossy() }),
+            ),
+        )
+        .expect("open_repository")
+        .deserialize()
+        .expect("deserialize opened");
+
+        let analytics_miss: ContributorAnalytics = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_contributor_analytics",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": null
+                }),
+            ),
+        )
+        .expect("first get_contributor_analytics")
+        .deserialize()
+        .expect("deserialize miss analytics");
+        assert_eq!(analytics_miss.cache_hit, Some(false));
+        assert_eq!(analytics_miss.cadence.by_weekday.len(), 7);
+        assert_eq!(analytics_miss.cadence.by_hour.len(), 24);
+        assert_eq!(analytics_miss.cadence.weekday_hour_matrix.len(), 7);
+        assert_eq!(analytics_miss.cadence.peak_weekday.as_deref(), Some("Fri"));
+        assert_eq!(analytics_miss.cadence.peak_hour_utc, Some(14));
+        assert!(analytics_miss.hotspots.available);
+        assert_eq!(analytics_miss.hotspots.commits_analyzed, 2);
+        assert!(!analytics_miss.hotspots.files.is_empty());
+        assert!(!analytics_miss.hotspots.extensions.is_empty());
+        assert!(analytics_miss
+            .hotspots
+            .extensions
+            .iter()
+            .any(|ext| ext.extension == "rs"));
+
+        let analytics_hit: ContributorAnalytics = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_contributor_analytics",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": null
+                }),
+            ),
+        )
+        .expect("second get_contributor_analytics")
+        .deserialize()
+        .expect("deserialize hit analytics");
+        assert_eq!(analytics_hit.cache_hit, Some(true));
+        assert_eq!(analytics_hit.cadence, analytics_miss.cadence);
+        assert_eq!(analytics_hit.hotspots, analytics_miss.hotspots);
+
+        let analytics_bypass: ContributorAnalytics = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_contributor_analytics",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": { "bypassCache": true }
+                }),
+            ),
+        )
+        .expect("bypassCache get_contributor_analytics")
+        .deserialize()
+        .expect("deserialize bypass analytics");
+        assert_eq!(analytics_bypass.cache_hit, Some(false));
+        assert_eq!(analytics_bypass.cadence, analytics_miss.cadence);
+        assert_eq!(analytics_bypass.hotspots, analytics_miss.hotspots);
+
+        let analytics_rehit: ContributorAnalytics = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_contributor_analytics",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "options": null
+                }),
+            ),
+        )
+        .expect("third get_contributor_analytics after bypass")
+        .deserialize()
+        .expect("deserialize rehit analytics");
+        assert_eq!(analytics_rehit.cache_hit, Some(true));
+
+        let status: RepositoryCacheStatus = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_cache_status",
+                serde_json::json!({ "sessionId": opened.session_id }),
+            ),
+        )
+        .expect("get_cache_status after analytics hit")
+        .deserialize()
+        .expect("deserialize status");
+        assert!(status.repository_cached);
+        assert_eq!(status.analytics_entry_count, 1);
+        assert_eq!(
+            status.last_analytics_source,
+            Some(CacheEntrySource::SqliteCache)
+        );
+    }
+
+    #[test]
+    fn tauri_ipc_roundtrip_gracefully_falls_back_when_cache_dir_is_none() {
+        let dir = TempDir::new().expect("tempdir");
+        let repo = Repository::init(dir.path()).expect("init repo");
+        let c1 = commit_files(
+            &repo,
+            &[("README.md", b"# No Cache\n")],
+            "Initial commit",
+            &[],
+            "Waiz",
+            "waiz@example.com",
+            1_709_300_000,
+        );
+        repo.reference("refs/heads/main", c1, true, "main")
+            .expect("main");
+        repo.set_head("refs/heads/main").expect("head");
+
+        let (_app, webview) = build_mock_app_with_cache_dir(None);
+
+        let opened: OpenedSessionPayload = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "open_repository",
+                serde_json::json!({ "path": dir.path().to_string_lossy() }),
+            ),
+        )
+        .expect("open_repository without cache succeeds")
+        .deserialize()
+        .expect("deserialize opened");
+        assert_eq!(opened.summary.visible_commit_count, 1);
+
+        let summary: RepositorySummary = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_repository_summary",
+                serde_json::json!({ "sessionId": opened.session_id, "limit": null }),
+            ),
+        )
+        .expect("summary without cache succeeds")
+        .deserialize()
+        .expect("deserialize summary");
+        assert_eq!(summary.visible_commit_count, 1);
+
+        let history: CommitHistory = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_history",
+                serde_json::json!({ "sessionId": opened.session_id, "options": null }),
+            ),
+        )
+        .expect("history without cache succeeds")
+        .deserialize()
+        .expect("deserialize history");
+        assert_eq!(history.visible_commit_count, 1);
+        assert_eq!(history.cache_hit, None);
+
+        let graph: CommitGraph = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_commit_graph",
+                serde_json::json!({ "sessionId": opened.session_id, "options": null }),
+            ),
+        )
+        .expect("graph without cache succeeds")
+        .deserialize()
+        .expect("deserialize graph");
+        assert_eq!(graph.visible_commit_count, 1);
+        assert_eq!(graph.cache_hit, None);
+
+        let analytics: ContributorAnalytics = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_contributor_analytics",
+                serde_json::json!({ "sessionId": opened.session_id, "options": null }),
+            ),
+        )
+        .expect("analytics without cache succeeds")
+        .deserialize()
+        .expect("deserialize analytics");
+        assert_eq!(analytics.total_commits_analyzed, 1);
+        assert_eq!(analytics.cache_hit, None);
+
+        let status: RepositoryCacheStatus = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "get_cache_status",
+                serde_json::json!({ "sessionId": opened.session_id }),
+            ),
+        )
+        .expect("get_cache_status without cache succeeds")
+        .deserialize()
+        .expect("deserialize status");
+        assert!(!status.cache_available);
+        assert!(!status.repository_cached);
+        assert_eq!(status.history_entry_count, 0);
+        assert_eq!(status.analytics_entry_count, 0);
+        assert_eq!(status.last_error, None);
+
+        let cleared: CacheClearResult = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "clear_repository_cache",
+                serde_json::json!({
+                    "sessionId": opened.session_id,
+                    "clearAll": false
+                }),
+            ),
+        )
+        .expect("clear_repository_cache without cache succeeds")
+        .deserialize()
+        .expect("deserialize cleared");
+        assert_eq!(cleared.cleared_history_entries, 0);
+        assert_eq!(cleared.cleared_analytics_entries, 0);
+        assert_eq!(cleared.cleared_repositories, 0);
+        assert!(!cleared.status.cache_available);
+
+        let cleared_all: CacheClearResult = tauri::test::get_ipc_response(
+            &webview,
+            ipc_request(
+                "clear_repository_cache",
+                serde_json::json!({
+                    "sessionId": null,
+                    "clearAll": true
+                }),
+            ),
+        )
+        .expect("clear_all without cache succeeds")
+        .deserialize()
+        .expect("deserialize cleared all");
+        assert_eq!(cleared_all.cleared_repositories, 0);
+        assert!(!cleared_all.status.cache_available);
     }
 }

@@ -16,6 +16,13 @@ pub fn read_commit_history(
     options: &HistoryOptions,
 ) -> Result<CommitHistory, CoreError> {
     let limit = resolve_history_limit(options.limit)?;
+    let offset = options.offset.unwrap_or(0);
+    if offset >= MAX_HISTORY_LIMIT {
+        return Err(CoreError::HistoryLimitReached {
+            limit: MAX_HISTORY_LIMIT,
+        });
+    }
+    let effective_take = limit.min(MAX_HISTORY_LIMIT - offset);
     let (references, decorations_map) = discover_references(repo)?;
 
     let mut tip_oids: Vec<Oid> = Vec::new();
@@ -106,6 +113,10 @@ pub fn read_commit_history(
             missing_parent_ids: Vec::new(),
             is_empty: true,
             references,
+            offset,
+            has_more: false,
+            next_offset: None,
+            cache_hit: None,
         });
     }
 
@@ -118,25 +129,31 @@ pub fn read_commit_history(
         revwalk.push(oid).map_err(CoreError::from_git_operation)?;
     }
 
-    let mut commits: Vec<CommitSummary> = Vec::with_capacity(limit.min(512));
-    let mut visible_oids: HashSet<Oid> = HashSet::with_capacity(limit.min(512));
-    let mut history_truncated = false;
+    let mut commits: Vec<CommitSummary> = Vec::with_capacity(effective_take.min(512));
+    let mut seen_oids: HashSet<Oid> =
+        HashSet::with_capacity(offset.saturating_add(effective_take).min(4096));
+    let mut skipped: usize = 0;
+    let mut more_available = false;
 
     for oid_res in revwalk {
         let oid = oid_res.map_err(CoreError::from_git_operation)?;
-        if visible_oids.contains(&oid) {
+        if !seen_oids.insert(oid) {
             continue;
         }
 
-        if commits.len() >= limit {
-            history_truncated = true;
+        if skipped < offset {
+            skipped += 1;
+            continue;
+        }
+
+        if commits.len() >= effective_take {
+            more_available = true;
             break;
         }
 
         let commit = repo
             .find_commit(oid)
             .map_err(CoreError::from_git_operation)?;
-        visible_oids.insert(oid);
         let summary = build_commit_summary(
             repo,
             &commit,
@@ -145,13 +162,14 @@ pub fn read_commit_history(
         commits.push(summary);
     }
 
-    let visible_oid_strings: HashSet<String> = visible_oids.iter().map(Oid::to_string).collect();
+    let visible_oid_strings: HashSet<&str> = commits.iter().map(|c| c.oid.as_str()).collect();
     let mut missing_parent_ids: Vec<String> = Vec::new();
-    let mut missing_seen: HashSet<String> = HashSet::new();
+    let mut missing_seen: HashSet<&str> = HashSet::new();
 
     for commit in &commits {
         for parent_oid in &commit.parent_oids {
-            if !visible_oid_strings.contains(parent_oid) && missing_seen.insert(parent_oid.clone())
+            if !visible_oid_strings.contains(parent_oid.as_str())
+                && missing_seen.insert(parent_oid.as_str())
             {
                 missing_parent_ids.push(parent_oid.clone());
             }
@@ -159,6 +177,15 @@ pub fn read_commit_history(
     }
 
     let visible_commit_count = commits.len();
+    let reached_hard_cap = offset.saturating_add(visible_commit_count) >= MAX_HISTORY_LIMIT;
+    let history_truncated = more_available;
+    let has_more = more_available && !reached_hard_cap;
+    let next_offset = if has_more {
+        Some(offset + visible_commit_count)
+    } else {
+        None
+    };
+    let is_empty = offset == 0 && commits.is_empty() && !more_available;
 
     Ok(CommitHistory {
         commits,
@@ -166,8 +193,12 @@ pub fn read_commit_history(
         history_truncated,
         history_limit: limit,
         missing_parent_ids,
-        is_empty: false,
+        is_empty,
         references,
+        offset,
+        has_more,
+        next_offset,
+        cache_hit: None,
     })
 }
 
@@ -176,7 +207,12 @@ pub fn summarize_repository(
     opened: &OpenedRepository,
     options: &HistoryOptions,
 ) -> Result<RepositorySummary, CoreError> {
-    let history = read_commit_history(&opened.repo, options)?;
+    let summary_options = options.offset.map(|_| HistoryOptions {
+        offset: None,
+        ..options.clone()
+    });
+    let effective_options = summary_options.as_ref().unwrap_or(options);
+    let history = read_commit_history(&opened.repo, effective_options)?;
     let repo_is_empty = matches!(history.references.head, HeadState::Unborn { .. })
         && history.references.local_branches.is_empty()
         && history.references.remote_branches.is_empty()
@@ -187,7 +223,7 @@ pub fn summarize_repository(
         path: opened.canonical_root.to_string_lossy().into_owned(),
         is_bare: opened.is_bare,
         is_empty: repo_is_empty,
-        is_shallow: opened.is_shallow,
+        is_shallow: opened.repo.is_shallow(),
         head: history.references.head,
         local_branch_count: history.references.local_branches.len(),
         remote_branch_count: history.references.remote_branches.len(),

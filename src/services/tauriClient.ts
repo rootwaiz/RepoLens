@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 
 import type {
   AnalyticsOptions,
+  CacheClearResult,
   CommitDetail,
   CommitDiff,
   CommitGraph,
@@ -14,6 +15,7 @@ import type {
   OpenedSessionDto,
   ReferenceComparison,
   ReferencesSnapshot,
+  RepositoryCacheStatus,
   RepositorySummary,
 } from '../types/repository';
 
@@ -45,6 +47,11 @@ export interface RepoLensApi {
     sessionId: string,
     options?: AnalyticsOptions,
   ) => Promise<ContributorAnalytics>;
+  getCacheStatus: (sessionId: string) => Promise<RepositoryCacheStatus>;
+  clearRepositoryCache: (
+    sessionId?: string | null,
+    clearAll?: boolean,
+  ) => Promise<CacheClearResult>;
 }
 
 function assertTauriRuntime(): void {
@@ -160,6 +167,22 @@ export const tauriRepoLensApi: RepoLensApi = {
     return invoke<ContributorAnalytics>('get_contributor_analytics', {
       sessionId,
       options: options ?? null,
+    });
+  },
+
+  async getCacheStatus(sessionId: string): Promise<RepositoryCacheStatus> {
+    assertTauriRuntime();
+    return invoke<RepositoryCacheStatus>('get_cache_status', { sessionId });
+  },
+
+  async clearRepositoryCache(
+    sessionId?: string | null,
+    clearAll?: boolean,
+  ): Promise<CacheClearResult> {
+    assertTauriRuntime();
+    return invoke<CacheClearResult>('clear_repository_cache', {
+      sessionId: sessionId ?? null,
+      clearAll: clearAll ?? null,
     });
   },
 };

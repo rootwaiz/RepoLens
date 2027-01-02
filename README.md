@@ -6,9 +6,9 @@
 
 By transforming commit histories, branches, tags, diffs, and contributor activity into a fast, interactive desktop workspace, RepoLens helps developers understand not only what changed, but how their codebase evolved over time.
 
-> **Status: `v0.1.0` Release Foundation**
+> **Status: `v0.2.0` Release**
 >
-> Phases 1–4 are implemented across the Rust analysis core (`crates/repolens-core`), Tauri 2 desktop runtime (`src-tauri`), and React 19 + TypeScript workspace (`src`). RepoLens is fully usable for read-only local repository inspection, interactive commit graph visualization, commit/diff inspection, branch comparison, and contributor analytics. Local SQLite caching remains planned for a post-`v0.1.0` milestone.
+> Phases 1–4 and the `v0.2.0` milestone are implemented across the Rust analysis core (`crates/repolens-core`), Tauri 2 desktop runtime (`src-tauri`), and React 19 + TypeScript workspace (`src`). RepoLens delivers read-only local repository inspection, interactive commit graph visualization with paginated history loading, commit/diff inspection, branch comparison, contributor analytics with UTC cadence and bounded file/extension hotspots, and persistent local SQLite caching stored outside target repositories.
 
 ---
 
@@ -25,15 +25,15 @@ RepoLens makes that history accessible through a dedicated Rust Git analysis eng
 ## Features
 
 - [x] **Local Git repository exploration (`git2`)**: Open standard working trees, bare repositories, shallow clones, detached `HEAD` states, and unborn/empty repositories across multi-tab sessions.
-- [x] **Interactive SVG commit graph visualization**: Deterministic topological lane assignment, first-parent continuity, merge/boundary routing, row-sliced virtualization, pan/zoom/fit controls, and keyboard navigation (`Split`, `Graph`, and `List` modes).
+- [x] **Interactive SVG commit graph visualization**: Deterministic topological lane assignment, first-parent continuity, merge/boundary routing, row-sliced virtualization, pan/zoom/fit controls, keyboard navigation (`Split`, `Graph`, and `List` modes), and incremental paginated history loading with continuous graph reconstruction (`offset`, `hasMore`, `nextOffset`).
 - [x] **Branch, tag, and remote-tracking explorer**: Live reference filtering, remote-branch and tag visibility toggles, commit search (message, author, email, full/short OID), and merge-only filtering.
 - [x] **Commit inspection and metadata**: Full and short commit hashes, clickable parent links, reference decorations, author/committer timestamps with original timezone offsets, and baseline comparison mode (`parent`, `firstParent`, `emptyTree`).
 - [x] **Bounded file-level diff viewer**: Unified hunks with old/new line numbers, rename/copy detection, binary file detection, collapsible file cards, and configurable safeguards (`200` files, `20,000` lines, and `2 MiB` default commit limits; `512 KiB` / `4,000` lines per file).
-- [x] **Contributor analytics**: Case-insensitive email identity normalization, commit share leaderboards, bounded line addition/deletion totals, and UTC daily/monthly activity timelines.
-- [x] **Repository overview**: Dashboard summarizing `HEAD` status, branch/tag counts, visible commit bounds, contributor counts, active days, and top contributors.
+- [x] **Contributor analytics & repository insights**: Case-insensitive email identity normalization, commit share leaderboards, bounded line addition/deletion totals, UTC daily/monthly activity timelines, `TemporalCadence` 7×24 UTC weekday/hour heatmap and peak cadence, and bounded `RepositoryHotspots` (top 15 modified files and top 12 extensions with partial-history labels).
+- [x] **Repository overview**: Dashboard summarizing `HEAD` status, branch/tag counts, visible commit bounds, contributor counts, active days, top contributors, insights snapshot, and local SQLite cache status/controls.
 - [x] **Branch & reference comparison**: Base vs. target reference comparison with swap action, merge-base resolution, ahead/behind commit lists, and tree-to-tree changed file summaries.
 - [x] **Local-first, read-only design**: Offline `git2` configuration (`default-features = false`) with zero Git repository mutations and zero remote uploads.
-- [ ] **SQLite local caching**: Persistent cross-session caching for commit metadata and analytics indexes (planned).
+- [x] **SQLite local caching**: Persistent cross-session caching (`rusqlite` `0.44` bundled) stored in OS `app_cache_dir()` outside opened Git repositories, featuring SHA-256 fingerprint invalidation, bounded LRU eviction (`64 MiB` / `128` entries), `bypassCache` force refresh, per-repo/global clearing (`get_cache_status`, `clear_repository_cache`), and graceful live fallback.
 
 ## Screenshots
 
@@ -81,14 +81,14 @@ RepoLens separates pure Git analysis, native desktop IPC, and UI rendering acros
 
 | Layer / Technology | Package / Version | Purpose |
 |---|---|---|
-| Rust Core Engine | `repolens-core` `0.1.0` (Edition 2021) | Pure Git inspection, traversal, graph layout, diff, comparison, and analytics |
+| Rust Core Engine | `repolens-core` `0.2.0` (Edition 2021) | Pure Git inspection, traversal, graph layout, diff, comparison, analytics, and local caching |
 | Git Library | `git2` `0.22` (`default-features = false`) | Offline, read-only local Git object, reference, revwalk, and tree diff access |
-| Serialization & Errors | `serde` `1`, `thiserror` `2` | Strongly typed Rust/IPC DTOs and structured `ErrorCode` mapping |
+| Serialization & Errors | `serde` `1`, `serde_json` `1`, `thiserror` `2` | Strongly typed Rust/IPC DTOs, cache payload serialization, and structured `ErrorCode` mapping |
 | Desktop Runtime | `Tauri` `2.13.1` (`src-tauri`) | Cross-platform desktop shell, `AppState` UUID session registry, `spawn_blocking` IPC, native folder dialog (`tauri-plugin-dialog` `2.9.0`) |
 | Frontend UI | `React` `19.3.1` + `TypeScript` `6.0.3` | Multi-tab workspace, virtualized commit list, interactive SVG graph, diff & analytics views |
 | Icons & Build Tooling | `lucide-react` `1.97.0`, `Vite` `8.4.6` | Crisp iconography and fast frontend bundling |
 | Frontend Testing & Linting | `Vitest` `5.1.2`, Testing Library, `ESLint` `10.17.0` | Component, layout, accessibility, and strict TypeScript verification |
-| Local Cache | `SQLite` | Planned post-`v0.1.0` local caching |
+| Local Cache | `SQLite` via `rusqlite` `0.44` (`default-features = false`, `features = ["bundled"]`) | Persistent cross-session history/analytics cache in OS `app_cache_dir()` with WAL, SHA-256 invalidation, and bounded LRU eviction |
 
 ## Architecture
 
@@ -105,7 +105,7 @@ RepoLens
 │   │   ├── inspection/                   Collapsible unified diff viewer
 │   │   ├── compare/                      Branch & reference comparison view
 │   │   └── analytics/                    Contributor leaderboard & UTC timelines
-│   ├── services/tauriClient.ts           Typed Tauri IPC wrapper (10 commands)
+│   ├── services/tauriClient.ts           Typed Tauri IPC wrapper (12 commands)
 │   └── types/repository.ts               Mirrored camelCase TypeScript contracts
 │
 ├── src-tauri/                            (Tauri 2 Desktop Runtime)
@@ -118,14 +118,15 @@ RepoLens
 │
 └── crates/repolens-core/                 (Pure Rust Git Engine — zero Tauri/React deps)
     └── src/
+        ├── cache/                        SqliteCache, SHA-256 fingerprint invalidation, WAL & LRU eviction
         ├── repository/loader.rs          Path canonicalization, repo discovery, HEAD resolution
         ├── git/
         │   ├── references.rs             Local branches, remote branches, lightweight/annotated tags
-        │   ├── history.rs                Bounded topological revwalk & repository summaries
+        │   ├── history.rs                Bounded/paginated topological revwalk & repository summaries
         │   ├── graph.rs                  Deterministic lane allocator, merge routing & boundary stubs
         │   ├── diff.rs                   Bounded diffs, rename/copy detection, binary/blob guards
         │   ├── comparison.rs             Merge-base & ahead/behind reference comparison
-        │   └── analytics.rs              Email normalization, UTC buckets & bounded line stats
+        │   └── analytics.rs              Email normalization, UTC buckets, 7x24 cadence & bounded hotspots
         ├── models/                       Serializable DTOs and safeguard constants
         └── errors.rs                     CoreError & 10-variant ErrorCode catalog
 ```
@@ -242,7 +243,7 @@ pnpm tauri build
 | Milestone | Description | Status |
 |---|---|---|
 | `v0.1.0` | Repository foundation, `git2` core engine, interactive SVG commit graph, commit inspection & bounded diff viewer, overview, branch comparison, contributor analytics, and accessibility polish | Implemented |
-| `v0.2.0` | SQLite local caching for faster cross-session history/analytics indexing and extended repository insights | Planned |
+| `v0.2.0` | Persistent SQLite local caching (`rusqlite` `0.44` bundled), cache status & clear controls, paginated commit history loading with continuous graph reconstruction, and extended repository insights (UTC temporal cadence & bounded file/extension hotspots) | Implemented |
 | `v1.0.0` | Stable cross-platform packaged releases and expanded workflow polish | Planned |
 
 ## Documentation

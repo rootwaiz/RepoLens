@@ -147,7 +147,7 @@ export const CommitGraphCanvas = memo(function CommitGraphCanvas({
     return INITIAL_GRAPH_VIEWPORT;
   });
 
-  const selectionSyncKey = `${graph.nodes[0]?.oid ?? ''}:${graph.nodes.length}:${selectedCommitOid ?? ''}`;
+  const selectionSyncKey = `${selectedCommitOid ?? ''}:${layout.nodeByOid.has(selectedCommitOid ?? '') ? '1' : '0'}`;
   const [lastSelectionSyncKey, setLastSelectionSyncKey] = useState<string>(selectionSyncKey);
 
   if (selectionSyncKey !== lastSelectionSyncKey) {

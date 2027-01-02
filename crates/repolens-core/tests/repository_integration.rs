@@ -415,6 +415,7 @@ fn filters_by_reference_and_remote_or_tag_flags() {
             include_remote_branches: true,
             include_tags: true,
             reference_filter: Some("refs/heads/feat".to_string()),
+            ..HistoryOptions::default()
         },
     )
     .expect("feat filter");
@@ -448,6 +449,7 @@ fn filters_by_reference_and_remote_or_tag_flags() {
             include_remote_branches: false,
             include_tags: false,
             reference_filter: None,
+            ..HistoryOptions::default()
         },
     )
     .expect("local only");

@@ -13,18 +13,22 @@ pub const MAX_HISTORY_LIMIT: usize = 50_000;
 #[serde(default, rename_all = "camelCase")]
 pub struct HistoryOptions {
     pub limit: Option<usize>,
+    pub offset: Option<usize>,
     pub include_remote_branches: bool,
     pub include_tags: bool,
     pub reference_filter: Option<String>,
+    pub bypass_cache: bool,
 }
 
 impl Default for HistoryOptions {
     fn default() -> Self {
         Self {
             limit: Some(DEFAULT_HISTORY_LIMIT),
+            offset: None,
             include_remote_branches: true,
             include_tags: true,
             reference_filter: None,
+            bypass_cache: false,
         }
     }
 }
@@ -62,4 +66,12 @@ pub struct CommitHistory {
     pub missing_parent_ids: Vec<String>,
     pub is_empty: bool,
     pub references: ReferencesSnapshot,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub next_offset: Option<usize>,
+    #[serde(default)]
+    pub cache_hit: Option<bool>,
 }

@@ -8,13 +8,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+*Post-`0.2.0` changes will be documented here.*
+
+---
+
+## [0.2.0] - 2027-01-01
+
+Minor feature and performance release adding persistent cross-session local SQLite caching, paginated/incremental commit history loading with continuous topological graph reconstruction, and extended offline repository insights while preserving strict offline, read-only, and security guarantees.
+
+### Added
+
+- **Persistent SQLite Local Cross-Session Caching (`crates/repolens-core/src/cache/`, `src-tauri`, `src/`)**
+  - Added `SqliteCache`, `compute_repository_fingerprint`, `read_commit_history_cached`, `summarize_repository_cached`, `build_commit_graph_cached`, and `compute_contributor_analytics_cached` backed by `rusqlite` `0.44` (`default-features = false, features = ["bundled"]`), compiling native C SQLite cleanly across Windows, macOS, and Linux without external OS SQLite runtime dependencies.
+  - Stored cache databases strictly inside the OS local application cache directory (`app.path().app_cache_dir()`), never creating files or mutations inside opened Git repositories.
+  - Configured parameterized SQLite persistence (`rusqlite::params!`), schema versioning (`PRAGMA user_version = 1` via `CACHE_SCHEMA_VERSION`), best-effort `WAL` journaling (`PRAGMA synchronous = NORMAL`, `PRAGMA temp_store = MEMORY`, `PRAGMA foreign_keys = ON`), and `busy_timeout = 2000ms` across `cache_repositories`, `history_cache`, and `analytics_cache`.
+  - Implemented deterministic pure-Rust FIPS 180-4 SHA-256 keying (`repo_key`, `options_hash` excluding `bypassCache`, `cache_key`) and repository fingerprint invalidation covering raw `HEAD` state, shallow boundaries (`.git/shallow`), sorted `discover_references` output, and raw `repo.references()` targets.
+  - Enforced bounded storage (`MAX_CACHE_ENTRY_BYTES = 16 MiB` single-entry cap, `DEFAULT_MAX_CACHE_BYTES = 64 MiB`, `DEFAULT_MAX_CACHE_ENTRIES = 128`) with cross-table LRU eviction and automatic corrupt-database quarantine/recreation plus graceful fallback to live `git2` reads on I/O, lock, or corruption failures.
+  - Added `get_cache_status` and `clear_repository_cache` Tauri IPC commands (`tauriRepoLensApi.getCacheStatus`, `tauriRepoLensApi.clearRepositoryCache`), `bypassCache` options on `HistoryOptions` and `AnalyticsOptions`, cache diagnostics DTOs (`RepositoryCacheStatus`, `CacheClearResult`, `CacheEntrySource`), and workspace cache status, bypass-refresh, and clear controls.
+
+- **Paginated / Incremental Commit History Loading & Continuous Graph Reconstruction**
+  - Extended `HistoryOptions` (`offset`, `bypassCache`), `CommitHistory` (`offset`, `hasMore`, `nextOffset`, `cacheHit`), and `CommitGraph` (`hasMore`, `cacheHit`) across Rust models and `src/types/repository.ts`.
+  - Updated `read_commit_history` in `crates/repolens-core/src/git/history.rs` with offset skipping, 1-step `more_available` detection, hard-cap clamping at `MAX_HISTORY_LIMIT` (`50,000`), truthful pagination flags (`isEmpty`, `historyTruncated`, `hasMore`, `nextOffset`, per-page `missingParentIds`), and `offset: None` summary isolation in `summarize_repository`.
+  - Added incremental workspace history pagination ("Load More Commits") that merges deduplicated commits across pages, recomputes `missingParentIds`, and reconstructs a continuous topological `CommitGraph` across the extended window with deterministic lane continuity.
+
+- **Extended Offline Repository Insights (`TemporalCadence` & Bounded `RepositoryHotspots`)**
+  - Added `TemporalCadence` (`WeekdayActivity`, `HourActivity`, 7×24 UTC `weekdayHourMatrix`, `peakWeekday`, `peakHourUtc`) computed across analyzed commits in UTC (including epoch and pre-1970 negative timestamps).
+  - Added bounded `RepositoryHotspots` (`FileHotspot`, `ExtensionHotspot`) reusing the single bounded analytics tree-diff pass (`maxDiffCommits`, `MAX_ANALYTICS_DELTAS_PER_COMMIT = 500`, `MAX_HOTSPOT_TRACKED_FILES = 20_000`) to surface up to `15` top modified files (`DEFAULT_FILE_HOTSPOTS_LIMIT`) and `12` top file extensions (`DEFAULT_EXTENSION_HOTSPOTS_LIMIT`, normalizing lowercase extensions and `(no ext)`), with explicit `available`, `commitsAnalyzed`, and `truncated` partial-history labels.
+
 ### Changed
 
 - **Licensing Migration (Effective December 31, 2026):** Migrated RepoLens from the MIT License (which governed historical commits `71832d7` through `4a9ba35`) to the **PolyForm Noncommercial License 1.0.0** (`SPDX: PolyForm-Noncommercial-1.0.0`) with `Required Notice: Copyright (c) 2026 Waiz`. RepoLens is **Source-Available** software for noncommercial use; commercial use requires separate authorization from the copyright holder ([`docs/LICENSING.md`](docs/LICENSING.md)).
+- Bumped Cargo workspace (`repolens-core`, `repolens`), `package.json`, and `src-tauri/tauri.conf.json` package versions from `0.1.0` to `0.2.0`.
 
-### Planned
+### Security
 
-- Persistent SQLite local caching for cross-session commit metadata and contributor analytics indexing.
+- Preserved strict offline, read-only invariants across all v0.2.0 features: zero `Command::new("git")` subprocess invocations, zero network requests (`git2` and `rusqlite` both built with `default-features = false`), and zero file writes or mutations inside opened Git repositories.
+- Redacted cache database paths, parent directories, user/cache environment variables (`USERPROFILE`, `HOME`, `LOCALAPPDATA`, `APPDATA`, `XDG_CACHE_HOME`, `TMP`, `TEMP`), and filesystem path tokens inside `SqliteCache` diagnostics so `RepositoryCacheStatus.lastError` never exposes raw OS home paths.
 
 ---
 

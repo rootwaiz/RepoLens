@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
+import { CommitGraphCanvas } from '../src/features/graph/CommitGraphCanvas';
 import type { RepoLensApi } from '../src/services/tauriClient';
 import type {
+  CacheClearResult,
   CommitDetail,
   CommitDiff,
   CommitGraph,
@@ -13,6 +15,7 @@ import type {
   GraphNode,
   OpenedSessionDto,
   ReferenceComparison,
+  RepositoryCacheStatus,
   RepositorySummary,
 } from '../src/types/repository';
 
@@ -409,6 +412,45 @@ function createApi(overrides: Partial<RepoLensApi> = {}): RepoLensApi {
         activityByMonth: [],
       }),
     ),
+    getCacheStatus: vi.fn(
+      async (): Promise<RepositoryCacheStatus> => ({
+        cacheAvailable: true,
+        schemaVersion: 1,
+        repositoryCached: false,
+        historyEntryCount: 0,
+        analyticsEntryCount: 0,
+        repositoryCacheBytes: 0,
+        totalCacheEntries: 0,
+        totalCacheBytes: 0,
+        maxCacheBytes: 64 * 1024 * 1024,
+        lastCachedAt: null,
+        lastHistorySource: null,
+        lastAnalyticsSource: null,
+        lastError: null,
+      }),
+    ),
+    clearRepositoryCache: vi.fn(
+      async (): Promise<CacheClearResult> => ({
+        clearedHistoryEntries: 0,
+        clearedAnalyticsEntries: 0,
+        clearedRepositories: 0,
+        status: {
+          cacheAvailable: true,
+          schemaVersion: 1,
+          repositoryCached: false,
+          historyEntryCount: 0,
+          analyticsEntryCount: 0,
+          repositoryCacheBytes: 0,
+          totalCacheEntries: 0,
+          totalCacheBytes: 0,
+          maxCacheBytes: 64 * 1024 * 1024,
+          lastCachedAt: null,
+          lastHistorySource: null,
+          lastAnalyticsSource: null,
+          lastError: null,
+        },
+      }),
+    ),
     ...overrides,
   };
 }
@@ -783,5 +825,332 @@ describe('RepoLens Phase 2 Graph UI', () => {
     expect(alert).toHaveTextContent('InternalError');
     expect(alert).toHaveTextContent('Graph computation failed');
     expect(api.closeRepository).toHaveBeenCalledWith('s1');
+  });
+
+  it('preserves graph viewport pan and zoom on Load More growth when selectedCommitOid is unchanged', () => {
+    function buildLinearSlice(total: number, hasMore: boolean): CommitGraph {
+      const nodes: GraphNode[] = [];
+      const edges: GraphEdge[] = [];
+      const headOid = String(1).padStart(40, '0');
+
+      for (let i = 0; i < total; i += 1) {
+        const oid = String(i + 1).padStart(40, '0');
+        const parentOid = i + 1 < total ? String(i + 2).padStart(40, '0') : null;
+        nodes.push({
+          oid,
+          shortOid: oid.slice(0, 7),
+          summary: `Paged commit #${i}`,
+          authorName: 'Waiz',
+          authorTimestamp: 1_700_000_000 - i,
+          parentOids: parentOid ? [parentOid] : [],
+          lane: 0,
+          row: i,
+          isRoot: !hasMore && parentOid === null,
+          isMerge: false,
+          hasMissingParents: hasMore && parentOid === null,
+          decorations: [],
+        });
+        if (parentOid) {
+          edges.push({
+            fromOid: oid,
+            toOid: parentOid,
+            fromRow: i,
+            fromLane: 0,
+            toRow: i + 1,
+            toLane: 0,
+            routeLane: 0,
+            parentIndex: 0,
+            isMergeEdge: false,
+            isBoundary: false,
+          });
+        }
+      }
+
+      return {
+        nodes,
+        edges,
+        references: {
+          head: {
+            kind: 'attached',
+            fullName: 'refs/heads/main',
+            shorthand: 'main',
+            oid: headOid,
+          },
+          localBranches: [],
+          remoteBranches: [],
+          tags: [],
+        },
+        visibleCommitCount: total,
+        historyTruncated: hasMore,
+        historyLimit: 2000,
+        hasMore,
+        missingParentIds: [],
+        isEmpty: false,
+        laneCount: 1,
+      };
+    }
+
+    const initialGraph = buildLinearSlice(40, true);
+    const expandedGraph = buildLinearSlice(80, false);
+    const selectedHeadOid = initialGraph.nodes[0]!.oid;
+    const onSelectCommit = vi.fn();
+
+    const { rerender } = render(
+      <CommitGraphCanvas
+        graph={initialGraph}
+        selectedCommitOid={selectedHeadOid}
+        matchingCommitOids={null}
+        isListVisible={true}
+        onSelectCommit={onSelectCommit}
+      />,
+    );
+
+    const transformGroup = screen.getByTestId('commit-graph-transform');
+    const viewport = screen.getByTestId('commit-graph-viewport');
+    expect(transformGroup.getAttribute('transform')).toBe('translate(0, 0) scale(1)');
+
+    // Zoom in and scroll away from row 0 so row 0 is off-screen above the viewport
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in graph' }));
+    fireEvent.wheel(viewport, { deltaY: 600 });
+
+    const pannedTransform = transformGroup.getAttribute('transform');
+    expect(pannedTransform).toBe('translate(-40, -642) scale(1.2)');
+    expect(screen.queryByRole('option', { name: /Paged commit #0\b/i })).not.toBeInTheDocument();
+
+    // Appending rows (Load More) with unchanged selectedCommitOid must preserve pan/zoom
+    rerender(
+      <CommitGraphCanvas
+        graph={expandedGraph}
+        selectedCommitOid={selectedHeadOid}
+        matchingCommitOids={null}
+        isListVisible={true}
+        onSelectCommit={onSelectCommit}
+      />,
+    );
+
+    expect(screen.getByText('80 nodes')).toBeInTheDocument();
+    expect(transformGroup.getAttribute('transform')).toBe(pannedTransform);
+    expect(screen.queryByRole('option', { name: /Paged commit #0\b/i })).not.toBeInTheDocument();
+
+    // Changing selectedCommitOid to an appended off-screen node still pans cleanly to reveal it
+    const appendedCommitOid = expandedGraph.nodes[70]!.oid;
+    rerender(
+      <CommitGraphCanvas
+        graph={expandedGraph}
+        selectedCommitOid={appendedCommitOid}
+        matchingCommitOids={null}
+        isListVisible={true}
+        onSelectCommit={onSelectCommit}
+      />,
+    );
+
+    expect(transformGroup.getAttribute('transform')).not.toBe(pannedTransform);
+    expect(screen.getByRole('option', { name: /Paged commit #70\b/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  it('pans cleanly when selectedCommitOid first resolves into graph and preserves panY across App Load More Commits', async () => {
+    const pageSize = 40;
+    const total = 80;
+    const allCommits: CommitSummary[] = [];
+    const allNodes: GraphNode[] = [];
+    const allEdges: GraphEdge[] = [];
+
+    for (let i = 0; i < total; i += 1) {
+      const oid = String(i + 1).padStart(40, '0');
+      const parentOid = i + 1 < total ? String(i + 2).padStart(40, '0') : null;
+      allCommits.push({
+        oid,
+        shortOid: oid.slice(0, 7),
+        summary: `Streamed commit #${i}`,
+        message: `Streamed commit #${i}`,
+        authorName: 'Waiz',
+        authorEmail: 'waiz@example.com',
+        authorTimestamp: 1_700_000_000 - i,
+        authorOffsetMinutes: 0,
+        committerName: 'Waiz',
+        committerEmail: 'waiz@example.com',
+        committerTimestamp: 1_700_000_000 - i,
+        committerOffsetMinutes: 0,
+        parentOids: parentOid ? [parentOid] : [],
+        isRoot: parentOid === null,
+        isMerge: false,
+        decorations: [],
+      });
+      allNodes.push({
+        oid,
+        shortOid: oid.slice(0, 7),
+        summary: `Streamed commit #${i}`,
+        authorName: 'Waiz',
+        authorTimestamp: 1_700_000_000 - i,
+        parentOids: parentOid ? [parentOid] : [],
+        lane: 0,
+        row: i,
+        isRoot: parentOid === null,
+        isMerge: false,
+        hasMissingParents: false,
+        decorations: [],
+      });
+      if (parentOid) {
+        allEdges.push({
+          fromOid: oid,
+          toOid: parentOid,
+          fromRow: i,
+          fromLane: 0,
+          toRow: i + 1,
+          toLane: 0,
+          routeLane: 0,
+          parentIndex: 0,
+          isMergeEdge: false,
+          isBoundary: false,
+        });
+      }
+    }
+
+    const references = {
+      head: {
+        kind: 'attached' as const,
+        fullName: 'refs/heads/main',
+        shorthand: 'main',
+        oid: allCommits[0]!.oid,
+      },
+      localBranches: [],
+      remoteBranches: [],
+      tags: [],
+    };
+
+    const page1Graph: CommitGraph = {
+      nodes: allNodes.slice(0, pageSize).map((n, idx) =>
+        idx === pageSize - 1 ? { ...n, hasMissingParents: true } : n,
+      ),
+      edges: allEdges.slice(0, pageSize - 1),
+      references,
+      visibleCommitCount: pageSize,
+      historyTruncated: true,
+      historyLimit: 2000,
+      hasMore: true,
+      missingParentIds: [allCommits[pageSize]!.oid],
+      isEmpty: false,
+      laneCount: 1,
+    };
+
+    const extendedGraph: CommitGraph = {
+      nodes: allNodes,
+      edges: allEdges,
+      references,
+      visibleCommitCount: total,
+      historyTruncated: false,
+      historyLimit: 2000,
+      hasMore: false,
+      missingParentIds: [],
+      isEmpty: false,
+      laneCount: 1,
+    };
+
+    // First verify direct CommitGraphCanvas behavior when selectedCommitOid initially sits outside page 1
+    const deferredTargetOid = allNodes[65]!.oid;
+    const { rerender, unmount } = render(
+      <CommitGraphCanvas
+        graph={page1Graph}
+        selectedCommitOid={deferredTargetOid}
+        matchingCommitOids={null}
+        isListVisible={true}
+        onSelectCommit={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('commit-graph-transform').getAttribute('transform')).toBe(
+      'translate(0, 0) scale(1)',
+    );
+    rerender(
+      <CommitGraphCanvas
+        graph={extendedGraph}
+        selectedCommitOid={deferredTargetOid}
+        matchingCommitOids={null}
+        isListVisible={true}
+        onSelectCommit={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('commit-graph-transform').getAttribute('transform')).not.toBe(
+      'translate(0, 0) scale(1)',
+    );
+    expect(screen.getByRole('option', { name: /Streamed commit #65\b/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    unmount();
+
+    // Now verify full App Load More Commits flow preserves scrolled graph viewport
+    const summary: RepositorySummary = {
+      name: 'PagedRepo',
+      path: 'C:\\projects\\PagedRepo',
+      isBare: false,
+      isEmpty: false,
+      isShallow: false,
+      head: references.head,
+      localBranchCount: 1,
+      remoteBranchCount: 0,
+      tagCount: 0,
+      visibleCommitCount: pageSize,
+      historyTruncated: true,
+      historyLimit: 2000,
+    };
+
+    const api = createApi({
+      openRepository: vi.fn(async () => ({ sessionId: 's-paged', summary })),
+      getCommitHistory: vi.fn(async (_sessionId: string, options?: { offset?: number }) => {
+        if (options?.offset === pageSize) {
+          return {
+            commits: allCommits.slice(pageSize),
+            visibleCommitCount: total,
+            historyTruncated: false,
+            historyLimit: 2000,
+            offset: pageSize,
+            hasMore: false,
+            nextOffset: null,
+            missingParentIds: [],
+            isEmpty: false,
+            references,
+          };
+        }
+        return {
+          commits: allCommits.slice(0, pageSize),
+          visibleCommitCount: pageSize,
+          historyTruncated: true,
+          historyLimit: 2000,
+          offset: 0,
+          hasMore: true,
+          nextOffset: pageSize,
+          missingParentIds: [allCommits[pageSize]!.oid],
+          isEmpty: false,
+          references,
+        };
+      }),
+      getCommitGraph: vi.fn(async (_sessionId: string, options?: { limit?: number }) => {
+        if ((options?.limit ?? 0) > 2000) {
+          return extendedGraph;
+        }
+        return page1Graph;
+      }),
+    });
+
+    render(<App api={api} />);
+    fireEvent.click(screen.getByRole('button', { name: /Open Local Repository/i }));
+
+    await screen.findByRole('listbox', { name: 'Commit graph nodes' });
+    const viewport = screen.getByTestId('commit-graph-viewport');
+    const transformGroup = screen.getByTestId('commit-graph-transform');
+
+    fireEvent.wheel(viewport, { deltaY: 600 });
+    expect(transformGroup.getAttribute('transform')).toBe('translate(0, -600) scale(1)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load More Commits' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('80 nodes')).toBeInTheDocument();
+    });
+    expect(transformGroup.getAttribute('transform')).toBe('translate(0, -600) scale(1)');
   });
 });

@@ -1,4 +1,5 @@
 pub mod analytics;
+pub mod cache;
 pub mod commit;
 pub mod comparison;
 pub mod diff;
@@ -7,8 +8,14 @@ pub mod reference;
 pub mod repository;
 
 pub use analytics::{
-    ActivityBucket, AnalyticsOptions, ContributorAnalytics, ContributorStat, RepositoryOverview,
-    DEFAULT_ANALYTICS_LIMIT, DEFAULT_ANALYTICS_MAX_DIFF_COMMITS, MAX_ANALYTICS_DIFF_COMMITS,
+    ActivityBucket, AnalyticsOptions, ContributorAnalytics, ContributorStat, ExtensionHotspot,
+    FileHotspot, HourActivity, RepositoryHotspots, RepositoryOverview, TemporalCadence,
+    WeekdayActivity, DEFAULT_ANALYTICS_LIMIT, DEFAULT_ANALYTICS_MAX_DIFF_COMMITS,
+    DEFAULT_EXTENSION_HOTSPOTS_LIMIT, DEFAULT_FILE_HOTSPOTS_LIMIT, MAX_ANALYTICS_DIFF_COMMITS,
+};
+pub use cache::{
+    CacheClearResult, CacheEntrySource, RepositoryCacheStatus, CACHE_SCHEMA_VERSION,
+    DEFAULT_MAX_CACHE_BYTES, DEFAULT_MAX_CACHE_ENTRIES, MAX_CACHE_ENTRY_BYTES,
 };
 pub use commit::{
     CommitHistory, CommitSummary, HistoryOptions, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT,

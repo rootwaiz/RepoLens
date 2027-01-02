@@ -49,4 +49,8 @@ pub struct CommitGraph {
     pub missing_parent_ids: Vec<String>,
     pub is_empty: bool,
     pub lane_count: usize,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub cache_hit: Option<bool>,
 }

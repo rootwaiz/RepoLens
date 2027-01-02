@@ -78,9 +78,11 @@ export interface CommitSummary {
 
 export interface HistoryOptions {
   limit?: number;
+  offset?: number;
   includeRemoteBranches: boolean;
   includeTags: boolean;
   referenceFilter?: string | null;
+  bypassCache?: boolean;
 }
 
 export interface CommitHistory {
@@ -88,6 +90,10 @@ export interface CommitHistory {
   visibleCommitCount: number;
   historyTruncated: boolean;
   historyLimit: number;
+  offset?: number;
+  hasMore?: boolean;
+  nextOffset?: number | null;
+  cacheHit?: boolean | null;
   missingParentIds: string[];
   isEmpty: boolean;
   references: ReferencesSnapshot;
@@ -128,6 +134,8 @@ export interface CommitGraph {
   visibleCommitCount: number;
   historyTruncated: boolean;
   historyLimit: number;
+  hasMore?: boolean;
+  cacheHit?: boolean | null;
   missingParentIds: string[];
   isEmpty: boolean;
   laneCount: number;
@@ -282,6 +290,7 @@ export interface AnalyticsOptions {
   referenceFilter?: string | null;
   includeLineStats?: boolean;
   maxDiffCommits?: number;
+  bypassCache?: boolean;
 }
 
 export interface ActivityBucket {
@@ -322,6 +331,49 @@ export interface RepositoryOverview {
   activeDaysCount: number;
 }
 
+export interface WeekdayActivity {
+  weekday: number;
+  label: string;
+  commitCount: number;
+}
+
+export interface HourActivity {
+  hour: number;
+  commitCount: number;
+}
+
+export interface TemporalCadence {
+  byWeekday: WeekdayActivity[];
+  byHour: HourActivity[];
+  weekdayHourMatrix: number[][];
+  peakWeekday: string | null;
+  peakHourUtc: number | null;
+}
+
+export interface FileHotspot {
+  path: string;
+  touchCount: number;
+  additions: number;
+  deletions: number;
+  lastTouchedTimestamp: number;
+}
+
+export interface ExtensionHotspot {
+  extension: string;
+  touchCount: number;
+  distinctFileCount: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface RepositoryHotspots {
+  available: boolean;
+  commitsAnalyzed: number;
+  truncated: boolean;
+  files: FileHotspot[];
+  extensions: ExtensionHotspot[];
+}
+
 export interface ContributorAnalytics {
   overview: RepositoryOverview;
   totalCommitsAnalyzed: number;
@@ -337,6 +389,34 @@ export interface ContributorAnalytics {
   mostActiveContributors: ContributorStat[];
   activityByDay: ActivityBucket[];
   activityByMonth: ActivityBucket[];
+  cadence?: TemporalCadence;
+  hotspots?: RepositoryHotspots;
+  cacheHit?: boolean | null;
+}
+
+export type CacheEntrySource = 'live' | 'sqliteCache' | 'unavailable';
+
+export interface RepositoryCacheStatus {
+  cacheAvailable: boolean;
+  schemaVersion: number;
+  repositoryCached: boolean;
+  historyEntryCount: number;
+  analyticsEntryCount: number;
+  repositoryCacheBytes: number;
+  totalCacheEntries: number;
+  totalCacheBytes: number;
+  maxCacheBytes: number;
+  lastCachedAt: number | null;
+  lastHistorySource: CacheEntrySource | null;
+  lastAnalyticsSource: CacheEntrySource | null;
+  lastError: string | null;
+}
+
+export interface CacheClearResult {
+  clearedHistoryEntries: number;
+  clearedAnalyticsEntries: number;
+  clearedRepositories: number;
+  status: RepositoryCacheStatus;
 }
 
 export function isAppError(value: unknown): value is AppError {

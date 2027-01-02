@@ -4,20 +4,28 @@ import {
   AlertTriangle,
   ArrowRight,
   Calendar,
+  Clock,
+  Database,
+  Flame,
   GitBranch,
   GitCompare,
   Globe,
   History,
+  RefreshCw,
   Tag,
+  Trash2,
   Users,
 } from 'lucide-react';
+import { APP_VERSION } from '../../app/version';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { HeadBadge } from '../../components/StatusBadge';
 import type {
   AppError,
+  CacheEntrySource,
   ContributorAnalytics,
   ContributorStat,
   ReferencesSnapshot,
+  RepositoryCacheStatus,
   RepositorySummary,
 } from '../../types/repository';
 import '../analytics/workspaceViews.css';
@@ -28,9 +36,16 @@ export interface RepositoryOverviewViewProps {
   analytics: ContributorAnalytics | null;
   isLoading: boolean;
   error: AppError | null;
+  historyLimit?: number;
   onRetry: () => void;
   onNavigateView: (view: 'history' | 'compare' | 'analytics') => void;
+  cacheStatus?: RepositoryCacheStatus | null;
+  isClearingCache?: boolean;
+  onForceRefresh?: () => void;
+  onClearCache?: (clearAll?: boolean) => void;
 }
+
+const SNAPSHOT_TOP_ITEMS_LIMIT = 3;
 
 function formatUtcTimestamp(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) {
@@ -46,6 +61,47 @@ function formatUtcTimestamp(seconds: number | null): string {
   const hh = String(date.getUTCHours()).padStart(2, '0');
   const min = String(date.getUTCMinutes()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd} ${hh}:${min} UTC`;
+}
+
+function formatPeakHourUtc(hour: number | null): string {
+  if (hour === null || !Number.isFinite(hour)) {
+    return '—';
+  }
+  const clamped = Math.max(0, Math.min(23, Math.trunc(hour)));
+  return `${String(clamped).padStart(2, '0')}:00 UTC`;
+}
+
+function formatExtensionLabel(extension: string): string {
+  const trimmed = extension.trim();
+  if (!trimmed || trimmed === '(no ext)' || trimmed.startsWith('.')) {
+    return trimmed || '(no ext)';
+  }
+  return `.${trimmed}`;
+}
+
+function formatCacheSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 KB';
+  }
+  if (bytes < 1024 * 1024) {
+    const kb = bytes / 1024;
+    return `${kb < 10 ? kb.toFixed(1) : Math.round(kb).toLocaleString()} KB`;
+  }
+  const mb = bytes / (1024 * 1024);
+  return `${mb < 10 ? mb.toFixed(2) : mb.toFixed(1)} MB`;
+}
+
+function formatCacheSource(source: CacheEntrySource | null): string {
+  if (source === 'sqliteCache') {
+    return 'SQLite Cache';
+  }
+  if (source === 'live') {
+    return 'Live';
+  }
+  if (source === 'unavailable') {
+    return 'Unavailable';
+  }
+  return '—';
 }
 
 function TimestampDisplay({ seconds }: { seconds: number | null }) {
@@ -92,15 +148,279 @@ function ContributorPreviewRow({
   );
 }
 
+function InsightsSnapshotPanel({
+  analytics,
+  onNavigateAnalytics,
+}: {
+  analytics: ContributorAnalytics;
+  onNavigateAnalytics: () => void;
+}) {
+  const cadence = analytics.cadence;
+  const hotspots = analytics.hotspots;
+  const isTruncatedWindow = Boolean(
+    hotspots?.truncated || analytics.isPartial || analytics.historyTruncated,
+  );
+  const topFiles = hotspots?.available ? hotspots.files.slice(0, SNAPSHOT_TOP_ITEMS_LIMIT) : [];
+  const topExtensions = hotspots?.available
+    ? hotspots.extensions.slice(0, SNAPSHOT_TOP_ITEMS_LIMIT)
+    : [];
+
+  return (
+    <section className="wv-panel wv-snapshot-panel" aria-label="Insights Snapshot">
+      <div className="wv-panel-header">
+        <h3 className="wv-panel-title">
+          <Flame size={15} aria-hidden="true" />
+          <span>Insights Snapshot</span>
+        </h3>
+        <div className="wv-actions">
+          {isTruncatedWindow ? (
+            <span className="wv-badge wv-badge-warn">
+              <AlertTriangle size={12} aria-hidden="true" />
+              <span>Partial Window</span>
+            </span>
+          ) : null}
+          <button type="button" className="wv-btn" onClick={onNavigateAnalytics}>
+            <span>Explore Full Insights</span>
+            <ArrowRight size={13} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {cadence ? (
+        <div className="wv-snapshot-cadence">
+          <div className="wv-cache-item">
+            <span className="wv-cache-label">Peak UTC Weekday</span>
+            <span className="wv-cache-value">
+              <Clock size={13} aria-hidden="true" />{' '}
+              {cadence.peakWeekday ?? '—'}
+            </span>
+          </div>
+          <div className="wv-cache-item">
+            <span className="wv-cache-label">Peak UTC Hour</span>
+            <span className="wv-cache-value wv-mono">
+              {formatPeakHourUtc(cadence.peakHourUtc)}
+            </span>
+          </div>
+        </div>
+      ) : null}
+
+      {hotspots ? (
+        <>
+          {hotspots.truncated ? (
+            <p className="wv-panel-meta wv-snapshot-notice">
+              Hotspots reflect {hotspots.commitsAnalyzed.toLocaleString()} of{' '}
+              {analytics.totalCommitsAnalyzed.toLocaleString()} commits (bounded window).
+            </p>
+          ) : null}
+
+          {!hotspots.available ? (
+            <p className="wv-panel-meta wv-panel-empty">
+              File and extension hotspots unavailable (diff inspection disabled or shallow
+              boundary).
+            </p>
+          ) : (
+            <div className="wv-snapshot-lists">
+              <div className="wv-snapshot-group">
+                <h4 className="wv-snapshot-heading">Top Modified Files</h4>
+                {topFiles.length === 0 ? (
+                  <p className="wv-panel-meta wv-panel-empty">No modified files recorded.</p>
+                ) : (
+                  <ul className="wv-snapshot-list">
+                    {topFiles.map((file) => (
+                      <li key={file.path} className="wv-snapshot-row">
+                        <span className="wv-file-path" title={file.path}>
+                          {file.path}
+                        </span>
+                        <span className="wv-snapshot-meta">
+                          <span>
+                            {file.touchCount.toLocaleString()}{' '}
+                            {file.touchCount === 1 ? 'touch' : 'touches'}
+                          </span>
+                          <span className="wv-stat-pair">
+                            <span className="wv-stat-add">+{file.additions.toLocaleString()}</span>
+                            <span className="wv-stat-del">-{file.deletions.toLocaleString()}</span>
+                          </span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="wv-snapshot-group">
+                <h4 className="wv-snapshot-heading">Top Extensions</h4>
+                {topExtensions.length === 0 ? (
+                  <p className="wv-panel-meta wv-panel-empty">No file extensions recorded.</p>
+                ) : (
+                  <ul className="wv-snapshot-list">
+                    {topExtensions.map((ext) => (
+                      <li key={ext.extension} className="wv-snapshot-row">
+                        <span className="wv-badge wv-hotspot-ext">
+                          {formatExtensionLabel(ext.extension)}
+                        </span>
+                        <span className="wv-snapshot-meta">
+                          <span>
+                            {ext.distinctFileCount.toLocaleString()} file
+                            {ext.distinctFileCount === 1 ? '' : 's'}
+                          </span>
+                          <span>
+                            {ext.touchCount.toLocaleString()}{' '}
+                            {ext.touchCount === 1 ? 'touch' : 'touches'}
+                          </span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function LocalCachePanel({
+  cacheStatus,
+  isLoading,
+  isClearingCache,
+  onForceRefresh,
+  onClearCache,
+}: {
+  cacheStatus: RepositoryCacheStatus;
+  isLoading: boolean;
+  isClearingCache: boolean;
+  onForceRefresh?: () => void;
+  onClearCache?: (clearAll?: boolean) => void;
+}) {
+  return (
+    <section className="wv-panel wv-cache-panel" aria-label="Local SQLite Cache">
+      <div className="wv-panel-header">
+        <h3 className="wv-panel-title">
+          <Database size={15} aria-hidden="true" />
+          <span>Local SQLite Cache</span>
+        </h3>
+        <div className="wv-cache-badges">
+          <span
+            className={
+              cacheStatus.cacheAvailable
+                ? 'wv-badge wv-badge-local'
+                : 'wv-badge wv-badge-warn'
+            }
+          >
+            {cacheStatus.cacheAvailable ? 'Active' : 'Fallback'}
+          </span>
+          <span className="wv-badge wv-mono">v{cacheStatus.schemaVersion}</span>
+        </div>
+      </div>
+
+      <div className="wv-cache-grid">
+        <div className="wv-cache-item">
+          <span className="wv-cache-label">Repo Entries</span>
+          <span className="wv-cache-value">
+            {cacheStatus.historyEntryCount.toLocaleString()} history /{' '}
+            {cacheStatus.analyticsEntryCount.toLocaleString()} analytics
+          </span>
+          <span className="wv-cache-meta">
+            Total across cache: {cacheStatus.totalCacheEntries.toLocaleString()}{' '}
+            {cacheStatus.totalCacheEntries === 1 ? 'entry' : 'entries'}
+          </span>
+        </div>
+
+        <div className="wv-cache-item">
+          <span className="wv-cache-label">Cache Size</span>
+          <span className="wv-cache-value">
+            {formatCacheSize(cacheStatus.repositoryCacheBytes)}
+          </span>
+          <span className="wv-cache-meta">
+            Total: {formatCacheSize(cacheStatus.totalCacheBytes)} /{' '}
+            {formatCacheSize(cacheStatus.maxCacheBytes)}
+          </span>
+        </div>
+
+        <div className="wv-cache-item">
+          <span className="wv-cache-label">Last Source</span>
+          <span className="wv-cache-value">
+            History: {formatCacheSource(cacheStatus.lastHistorySource)} · Analytics:{' '}
+            {formatCacheSource(cacheStatus.lastAnalyticsSource)}
+          </span>
+          {cacheStatus.lastCachedAt !== null ? (
+            <span className="wv-cache-meta">
+              Cached: {formatUtcTimestamp(cacheStatus.lastCachedAt)}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {cacheStatus.lastError ? (
+        <p className="wv-cache-error">{cacheStatus.lastError}</p>
+      ) : null}
+
+      <p className="wv-panel-meta wv-panel-empty">
+        Snapshots are stored <strong>unencrypted</strong> under the OS user&apos;s local
+        application cache directory (never inside the Git repository). Clearing removes local
+        snapshots only and <strong>triggers live recomputation from Git on demand</strong>.
+      </p>
+
+      {onForceRefresh || onClearCache ? (
+        <div className="wv-cache-actions">
+          {onForceRefresh ? (
+            <button
+              type="button"
+              className="wv-btn"
+              onClick={onForceRefresh}
+              disabled={isLoading || isClearingCache}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Bypass Cache Refresh</span>
+            </button>
+          ) : null}
+          {onClearCache ? (
+            <>
+              <button
+                type="button"
+                className="wv-btn"
+                onClick={() => onClearCache(false)}
+                disabled={isClearingCache || isLoading}
+                aria-busy={isClearingCache || undefined}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Clear Repo Cache</span>
+              </button>
+              <button
+                type="button"
+                className="wv-btn"
+                onClick={() => onClearCache(true)}
+                disabled={isClearingCache || isLoading}
+                aria-busy={isClearingCache || undefined}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Clear All Cache</span>
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export const RepositoryOverviewView = memo(function RepositoryOverviewView({
   summary,
   references,
   analytics,
   isLoading,
   error,
+  historyLimit,
   onRetry,
   onNavigateView,
+  cacheStatus,
+  isClearingCache = false,
+  onForceRefresh,
+  onClearCache,
 }: RepositoryOverviewViewProps) {
+  const effectiveHistoryLimit = historyLimit ?? summary.historyLimit;
   const isEmptyRepo = summary.isEmpty || summary.head.kind === 'unborn';
   const isPartial =
     summary.historyTruncated ||
@@ -113,6 +433,8 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
       ? analytics.mostActiveContributors.slice(0, 5)
       : analytics.contributors.slice(0, 5)
     : [];
+
+  const hasInsightsSnapshot = Boolean(analytics && (analytics.cadence || analytics.hotspots));
 
   return (
     <section className="wv-root" aria-label="Repository overview">
@@ -130,6 +452,13 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
                 <span>Partial History</span>
               </span>
             ) : null}
+            <span
+              className="wv-badge"
+              aria-label={`Version ${APP_VERSION}`}
+              title={`RepoLens v${APP_VERSION}`}
+            >
+              v{APP_VERSION}
+            </span>
           </div>
           <span className="wv-mono-path" title={summary.path}>
             {summary.path}
@@ -172,7 +501,7 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
             <span>
               Partial repository overview: Commit and contributor metrics reflect the loaded{' '}
               {visibleCommitCount.toLocaleString()} visible commits (history limit:{' '}
-              {summary.historyLimit.toLocaleString()} commits).
+              {effectiveHistoryLimit.toLocaleString()} commits).
             </span>
           </div>
         </div>
@@ -199,7 +528,7 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
           </span>
           <span className="wv-kpi-value">{visibleCommitCount.toLocaleString()}</span>
           <span className="wv-kpi-meta">
-            Limit: {summary.historyLimit.toLocaleString()} commits
+            Limit: {effectiveHistoryLimit.toLocaleString()} commits
           </span>
         </div>
 
@@ -422,6 +751,27 @@ export const RepositoryOverviewView = memo(function RepositoryOverviewView({
           )}
         </section>
       </div>
+
+      {hasInsightsSnapshot || cacheStatus ? (
+        <div className="wv-two-col">
+          {hasInsightsSnapshot && analytics ? (
+            <InsightsSnapshotPanel
+              analytics={analytics}
+              onNavigateAnalytics={() => onNavigateView('analytics')}
+            />
+          ) : null}
+
+          {cacheStatus ? (
+            <LocalCachePanel
+              cacheStatus={cacheStatus}
+              isLoading={isLoading}
+              isClearingCache={isClearingCache}
+              onForceRefresh={onForceRefresh}
+              onClearCache={onClearCache}
+            />
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 });
