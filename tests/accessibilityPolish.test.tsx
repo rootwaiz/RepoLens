@@ -8,6 +8,7 @@ import {
 } from '../src/app/App';
 import type { RepoLensApi } from '../src/services/tauriClient';
 import type {
+  CacheClearResult,
   CommitDetail,
   CommitDiff,
   CommitGraph,
@@ -18,6 +19,7 @@ import type {
   GraphNode,
   OpenedSessionDto,
   ReferenceComparison,
+  RepositoryCacheStatus,
   RepositorySummary,
 } from '../src/types/repository';
 
@@ -311,6 +313,45 @@ function createPolishApi(commitCount = 4, repoPath = 'C:\\projects\\RepoLens'): 
         mostActiveContributors: [],
         activityByDay: [{ period: '2023-11-14', commitCount, additions: 2, deletions: 1 }],
         activityByMonth: [{ period: '2023-11', commitCount, additions: 2, deletions: 1 }],
+      }),
+    ),
+    getCacheStatus: vi.fn(
+      async (): Promise<RepositoryCacheStatus> => ({
+        cacheAvailable: true,
+        schemaVersion: 1,
+        repositoryCached: false,
+        historyEntryCount: 0,
+        analyticsEntryCount: 0,
+        repositoryCacheBytes: 0,
+        totalCacheEntries: 0,
+        totalCacheBytes: 0,
+        maxCacheBytes: 64 * 1024 * 1024,
+        lastCachedAt: null,
+        lastHistorySource: null,
+        lastAnalyticsSource: null,
+        lastError: null,
+      }),
+    ),
+    clearRepositoryCache: vi.fn(
+      async (): Promise<CacheClearResult> => ({
+        clearedHistoryEntries: 0,
+        clearedAnalyticsEntries: 0,
+        clearedRepositories: 0,
+        status: {
+          cacheAvailable: true,
+          schemaVersion: 1,
+          repositoryCached: false,
+          historyEntryCount: 0,
+          analyticsEntryCount: 0,
+          repositoryCacheBytes: 0,
+          totalCacheEntries: 0,
+          totalCacheBytes: 0,
+          maxCacheBytes: 64 * 1024 * 1024,
+          lastCachedAt: null,
+          lastHistorySource: null,
+          lastAnalyticsSource: null,
+          lastError: null,
+        },
       }),
     ),
   };

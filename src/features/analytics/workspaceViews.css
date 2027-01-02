@@ -754,10 +754,399 @@
   scrollbar-width: thin;
 }
 
+/* Temporal Cadence & Heatmap */
+.wv-cadence-peaks {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wv-cadence-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+@media (max-width: 820px) {
+  .wv-cadence-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wv-heatmap-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  min-width: 0;
+}
+
+.wv-heatmap-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.wv-heatmap-svg {
+  display: block;
+  width: 100%;
+  min-width: 440px;
+  height: auto;
+}
+
+.wv-heatmap-axis-label {
+  fill: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.wv-heatmap-cell {
+  stroke-width: 1;
+  transition: opacity 120ms ease, stroke 120ms ease;
+}
+
+.wv-heatmap-cell-0 {
+  fill: var(--bg-elevated);
+  stroke: var(--border-subtle);
+}
+
+.wv-heatmap-cell-1 {
+  fill: rgba(139, 108, 246, 0.28);
+  stroke: rgba(139, 108, 246, 0.4);
+}
+
+.wv-heatmap-cell-2 {
+  fill: rgba(139, 108, 246, 0.5);
+  stroke: rgba(139, 108, 246, 0.6);
+}
+
+.wv-heatmap-cell-3 {
+  fill: rgba(139, 108, 246, 0.74);
+  stroke: rgba(167, 139, 250, 0.78);
+}
+
+.wv-heatmap-cell-4 {
+  fill: var(--accent-strong);
+  stroke: var(--accent-text);
+}
+
+.wv-heatmap-cell:hover {
+  stroke: var(--text-primary);
+}
+
+.wv-heatmap-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wv-heatmap-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wv-heatmap-swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  border: 1px solid var(--border-subtle);
+}
+
+.wv-heatmap-swatch-0 {
+  background: var(--bg-elevated);
+}
+
+.wv-heatmap-swatch-1 {
+  background: rgba(139, 108, 246, 0.28);
+  border-color: rgba(139, 108, 246, 0.4);
+}
+
+.wv-heatmap-swatch-2 {
+  background: rgba(139, 108, 246, 0.5);
+  border-color: rgba(139, 108, 246, 0.6);
+}
+
+.wv-heatmap-swatch-3 {
+  background: rgba(139, 108, 246, 0.74);
+  border-color: rgba(167, 139, 250, 0.78);
+}
+
+.wv-heatmap-swatch-4 {
+  background: var(--accent-strong);
+  border-color: var(--accent-text);
+}
+
+.wv-cadence-strip-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  min-width: 0;
+}
+
+.wv-cadence-strip-title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.wv-cadence-strip {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wv-cadence-row {
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wv-cadence-row-peak .wv-cadence-day,
+.wv-cadence-row-peak .wv-cadence-count {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.wv-cadence-day {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.wv-cadence-bar-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.wv-cadence-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 160ms ease;
+}
+
+.wv-cadence-level-0 {
+  background: transparent;
+}
+
+.wv-cadence-level-1 {
+  background: rgba(139, 108, 246, 0.35);
+}
+
+.wv-cadence-level-2 {
+  background: rgba(139, 108, 246, 0.56);
+}
+
+.wv-cadence-level-3 {
+  background: rgba(139, 108, 246, 0.78);
+}
+
+.wv-cadence-level-4 {
+  background: var(--accent-strong);
+}
+
+.wv-cadence-count {
+  min-width: 28px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+/* Hotspots & Overview Snapshot */
+.wv-hotspot-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wv-hotspot-header-panel {
+  gap: 10px;
+}
+
+.wv-hotspot-empty {
+  padding: 14px 16px;
+}
+
+.wv-hotspot-ext {
+  font-family: var(--font-mono);
+}
+
+.wv-snapshot-cadence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.wv-snapshot-notice {
+  margin: 0;
+}
+
+.wv-snapshot-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.wv-snapshot-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wv-snapshot-heading {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.wv-snapshot-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wv-snapshot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+
+.wv-snapshot-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Cache Status & Controls */
+.wv-cache-badge-hit {
+  background: var(--accent-muted);
+  border-color: var(--border-accent);
+  color: var(--accent-text);
+}
+
+.wv-cache-badge-live {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.wv-cache-btn {
+  border-color: var(--border-accent);
+}
+
+.wv-cache-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wv-cache-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+}
+
+.wv-cache-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+
+.wv-cache-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.wv-cache-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.wv-cache-meta {
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.wv-cache-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+
+.wv-cache-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wv-btn,
   .wv-commit-btn,
-  .wv-chart-bar {
+  .wv-chart-bar,
+  .wv-heatmap-cell,
+  .wv-cadence-bar-fill {
     transition: none;
   }
 }
@@ -773,7 +1162,11 @@
   .wv-commit-row,
   .wv-commit-btn,
   .wv-table-wrap,
-  .wv-chart-box {
+  .wv-chart-box,
+  .wv-heatmap-card,
+  .wv-cadence-strip-card,
+  .wv-snapshot-row,
+  .wv-cache-item {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
@@ -800,7 +1193,8 @@
   .wv-badge,
   .wv-banner-warn,
   .wv-banner-info,
-  .wv-banner-success {
+  .wv-banner-success,
+  .wv-cache-error {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
@@ -811,14 +1205,20 @@
     color: CanvasText;
   }
 
-  .wv-progress-track {
+  .wv-progress-track,
+  .wv-cadence-bar-track {
     background: Canvas;
     border-color: CanvasText;
   }
 
-  .wv-progress-fill {
+  .wv-progress-fill,
+  .wv-cadence-bar-fill {
     background: Highlight;
     forced-color-adjust: none;
+  }
+
+  .wv-cadence-level-0 {
+    background: transparent;
   }
 
   .wv-chart-bar {
@@ -827,12 +1227,75 @@
     stroke-width: 1;
   }
 
+  .wv-heatmap-cell-0 {
+    fill: Canvas;
+    stroke: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .wv-heatmap-cell-1,
+  .wv-heatmap-cell-2,
+  .wv-heatmap-cell-3,
+  .wv-heatmap-cell-4 {
+    fill: Highlight;
+    stroke: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .wv-heatmap-cell-1 {
+    fill-opacity: 0.35;
+  }
+
+  .wv-heatmap-cell-2 {
+    fill-opacity: 0.55;
+  }
+
+  .wv-heatmap-cell-3 {
+    fill-opacity: 0.78;
+  }
+
+  .wv-heatmap-cell-4 {
+    fill-opacity: 1;
+  }
+
+  .wv-heatmap-swatch-0 {
+    background: Canvas;
+    border-color: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .wv-heatmap-swatch-1,
+  .wv-heatmap-swatch-2,
+  .wv-heatmap-swatch-3,
+  .wv-heatmap-swatch-4 {
+    background: Highlight;
+    border-color: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .wv-heatmap-swatch-1 {
+    opacity: 0.35;
+  }
+
+  .wv-heatmap-swatch-2 {
+    opacity: 0.55;
+  }
+
+  .wv-heatmap-swatch-3 {
+    opacity: 0.78;
+  }
+
+  .wv-heatmap-swatch-4 {
+    opacity: 1;
+  }
+
   .wv-btn:hover:not(:disabled),
   .wv-commit-btn:hover {
     border-color: Highlight;
   }
 
-  .wv-chart-label {
+  .wv-chart-label,
+  .wv-heatmap-axis-label {
     fill: CanvasText;
   }
 }

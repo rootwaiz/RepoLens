@@ -46,6 +46,8 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
             missing_parent_ids: history.missing_parent_ids.clone(),
             is_empty: history.is_empty,
             lane_count: 0,
+            has_more: history.has_more,
+            cache_hit: history.cache_hit,
         });
     }
 
@@ -206,6 +208,14 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
         })
         .collect();
 
+    let mut missing_parent_ids: Vec<String> = Vec::new();
+    let mut missing_seen: HashSet<&str> = HashSet::new();
+    for edge in &edges {
+        if edge.is_boundary && missing_seen.insert(edge.to_oid.as_str()) {
+            missing_parent_ids.push(edge.to_oid.clone());
+        }
+    }
+
     let visible_commit_count = nodes.len();
     let lane_count = max_lane_used + 1;
 
@@ -216,9 +226,11 @@ pub fn build_commit_graph_from_history(history: &CommitHistory) -> Result<Commit
         visible_commit_count,
         history_truncated: history.history_truncated,
         history_limit: history.history_limit,
-        missing_parent_ids: history.missing_parent_ids.clone(),
+        missing_parent_ids,
         is_empty: false,
         lane_count,
+        has_more: history.has_more,
+        cache_hit: history.cache_hit,
     })
 }
 

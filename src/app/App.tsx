@@ -18,15 +18,18 @@ import { WorkspaceHeader, type WorkspaceView } from '../features/repository/Work
 import { tauriRepoLensApi, type RepoLensApi } from '../services/tauriClient';
 import {
   normalizeAppError,
+  type AnalyticsOptions,
   type AppError,
   type CommitDetail,
   type CommitDiff,
   type CommitGraph,
   type CommitHistory,
+  type CommitSummary,
   type ContributorAnalytics,
   type HistoryOptions,
   type ReferenceComparison,
   type ReferencesSnapshot,
+  type RepositoryCacheStatus,
   type RepositorySummary,
 } from '../types/repository';
 import './App.css';
@@ -37,6 +40,7 @@ interface SessionTab {
   history: CommitHistory;
   graph: CommitGraph;
   historyLimit: number;
+  analyticsWindowLimit: number;
   includeRemoteBranches: boolean;
   includeTags: boolean;
   selectedReference: string | null;
@@ -48,12 +52,15 @@ interface SessionTab {
   inspectionError: { oid: string; error: AppError } | null;
   analytics: ContributorAnalytics | null;
   analyticsStale: boolean;
+  analyticsBypassCache: boolean;
   analyticsError: AppError | null;
+  cacheStatus: RepositoryCacheStatus | null;
   cacheGeneration: number;
   compareBaseRef: string;
   compareTargetRef: string;
   comparison: ReferenceComparison | null;
   compareError: AppError | null;
+  error: AppError | null;
 }
 
 interface WorkspaceState {
@@ -71,11 +78,22 @@ type WorkspaceAction =
       history: CommitHistory;
       graph: CommitGraph;
       historyLimit: number;
+      preserveWindowLimit?: number;
       includeRemoteBranches: boolean;
       includeTags: boolean;
       selectedReference: string | null;
       invalidateCaches: boolean;
+      bypassCache?: boolean;
     }
+  | {
+      type: 'APPEND_COMMIT_PAGE';
+      sessionId: string;
+      history: CommitHistory;
+      graph: CommitGraph;
+    }
+  | { type: 'SET_CACHE_STATUS'; sessionId: string; cacheStatus: RepositoryCacheStatus | null }
+  | { type: 'SET_ALL_CACHE_STATUS'; cacheStatus: RepositoryCacheStatus | null }
+  | { type: 'SET_SESSION_ERROR'; sessionId: string; error: AppError | null }
   | { type: 'SELECT_SESSION'; sessionId: string }
   | { type: 'SHOW_WELCOME' }
   | { type: 'SELECT_COMMIT'; sessionId: string; oid: string }
@@ -198,6 +216,60 @@ function mergeSummaryWithHistory(
   };
 }
 
+const MAX_WORKSPACE_HISTORY_CAP = 50000;
+const MAX_LOAD_MORE_PAGE_SIZE = 2000;
+
+function mergeCommitHistoryPage(
+  existingHistory: CommitHistory,
+  page: CommitHistory,
+  pageWindowLimit: number,
+): CommitHistory {
+  const seenOids = new Set<string>();
+  const mergedCommits: CommitSummary[] = [];
+
+  for (const commit of existingHistory.commits) {
+    if (!seenOids.has(commit.oid)) {
+      seenOids.add(commit.oid);
+      mergedCommits.push(commit);
+    }
+  }
+  for (const commit of page.commits) {
+    if (!seenOids.has(commit.oid)) {
+      seenOids.add(commit.oid);
+      mergedCommits.push(commit);
+    }
+  }
+
+  const missingParentIds: string[] = [];
+  const missingSeen = new Set<string>();
+  for (const commit of mergedCommits) {
+    for (const parentOid of commit.parentOids) {
+      if (!seenOids.has(parentOid) && !missingSeen.has(parentOid)) {
+        missingSeen.add(parentOid);
+        missingParentIds.push(parentOid);
+      }
+    }
+  }
+
+  const historyTruncated = Boolean(page.historyTruncated);
+  const hasMore = Boolean(
+    (page.hasMore ?? page.historyTruncated) && mergedCommits.length < MAX_WORKSPACE_HISTORY_CAP,
+  );
+
+  return {
+    ...existingHistory,
+    commits: mergedCommits,
+    visibleCommitCount: mergedCommits.length,
+    historyTruncated,
+    historyLimit: pageWindowLimit,
+    hasMore,
+    nextOffset: hasMore ? (page.nextOffset ?? null) : null,
+    cacheHit: page.cacheHit ?? existingHistory.cacheHit,
+    missingParentIds,
+    references: page.references ?? existingHistory.references,
+  };
+}
+
 function mapSession(
   sessions: SessionTab[],
   sessionId: string,
@@ -240,21 +312,39 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
     case 'UPDATE_SESSION_DATA': {
       const isUnfiltered =
         action.selectedReference === null && action.includeRemoteBranches && action.includeTags;
+      const effectiveWindowLimit = action.preserveWindowLimit ?? action.historyLimit;
       const sessions = mapSession(state.sessions, action.sessionId, (tab) => {
         const stillHasSelected =
           tab.selectedCommitOid !== null &&
           action.history.commits.some((c) => c.oid === tab.selectedCommitOid);
 
         const nextSummary = action.summary
-          ? action.summary
+          ? action.preserveWindowLimit !== undefined
+            ? isUnfiltered
+              ? { ...action.summary, historyLimit: effectiveWindowLimit }
+              : {
+                  ...action.summary,
+                  isEmpty: tab.summary.isEmpty,
+                  visibleCommitCount: tab.summary.visibleCommitCount,
+                  historyTruncated: tab.summary.historyTruncated,
+                  historyLimit: tab.summary.historyLimit,
+                }
+            : action.summary
           : mergeSummaryWithHistory(tab.summary, action.history, isUnfiltered);
+
+        const nextAnalyticsWindowLimit = isUnfiltered
+          ? effectiveWindowLimit
+          : tab.analyticsWindowLimit;
+        const analyticsWindowChanged =
+          isUnfiltered && nextAnalyticsWindowLimit !== tab.analyticsWindowLimit;
 
         return {
           ...tab,
           summary: nextSummary,
           history: action.history,
           graph: action.graph,
-          historyLimit: action.historyLimit,
+          historyLimit: effectiveWindowLimit,
+          analyticsWindowLimit: nextAnalyticsWindowLimit,
           includeRemoteBranches: action.includeRemoteBranches,
           includeTags: action.includeTags,
           selectedReference: action.selectedReference,
@@ -264,14 +354,64 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
           commitDetailCache: action.invalidateCaches ? {} : tab.commitDetailCache,
           commitDiffCache: action.invalidateCaches ? {} : tab.commitDiffCache,
           inspectionError: action.invalidateCaches ? null : tab.inspectionError,
-          analyticsStale: action.invalidateCaches ? true : tab.analyticsStale,
+          analyticsStale:
+            action.invalidateCaches || (analyticsWindowChanged && tab.analytics !== null)
+              ? true
+              : tab.analyticsStale,
+          analyticsBypassCache: action.invalidateCaches
+            ? Boolean(action.bypassCache)
+            : tab.analyticsBypassCache,
           analyticsError: action.invalidateCaches ? null : tab.analyticsError,
           cacheGeneration: action.invalidateCaches ? tab.cacheGeneration + 1 : tab.cacheGeneration,
           comparison: action.invalidateCaches ? null : tab.comparison,
+          error: null,
         };
       });
       return { ...state, sessions };
     }
+    case 'APPEND_COMMIT_PAGE': {
+      const sessions = mapSession(state.sessions, action.sessionId, (tab) => {
+        const isUnfiltered =
+          tab.selectedReference === null && tab.includeRemoteBranches && tab.includeTags;
+        const nextAnalyticsWindowLimit = isUnfiltered
+          ? Math.max(tab.analyticsWindowLimit, action.history.commits.length)
+          : tab.analyticsWindowLimit;
+        return {
+          ...tab,
+          summary: mergeSummaryWithHistory(tab.summary, action.history, isUnfiltered),
+          history: action.history,
+          graph: action.graph,
+          analyticsWindowLimit: nextAnalyticsWindowLimit,
+          analyticsStale: isUnfiltered && tab.analytics !== null ? true : tab.analyticsStale,
+          error: null,
+        };
+      });
+      return { ...state, sessions };
+    }
+    case 'SET_CACHE_STATUS':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          cacheStatus: action.cacheStatus,
+        })),
+      };
+    case 'SET_ALL_CACHE_STATUS':
+      return {
+        ...state,
+        sessions: state.sessions.map((tab) => ({
+          ...tab,
+          cacheStatus: action.cacheStatus,
+        })),
+      };
+    case 'SET_SESSION_ERROR':
+      return {
+        ...state,
+        sessions: mapSession(state.sessions, action.sessionId, (tab) => ({
+          ...tab,
+          error: action.error,
+        })),
+      };
     case 'SELECT_SESSION':
       return {
         ...state,
@@ -331,6 +471,7 @@ function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): Works
           ...tab,
           analytics: action.analytics ?? tab.analytics,
           analyticsStale: action.analytics ? false : tab.analyticsStale,
+          analyticsBypassCache: action.analytics ? false : tab.analyticsBypassCache,
           analyticsError: action.error,
         })),
       };
@@ -413,22 +554,58 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   );
   const [isOpening, setIsOpening] = useState(false);
   const [refreshingSessions, setRefreshingSessions] = useState<Set<string>>(() => new Set());
+  const [loadingMoreSessions, setLoadingMoreSessions] = useState<Set<string>>(() => new Set());
+  const [clearingCacheSessions, setClearingCacheSessions] = useState<Set<string>>(() => new Set());
   const [comparingSessions, setComparingSessions] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<AppError | null>(null);
 
   const openSeqRef = useRef(0);
   const requestSeqRef = useRef(0);
   const reloadSeqMapRef = useRef<Map<string, number>>(new Map());
+  const loadMoreSeqMapRef = useRef<Map<string, number>>(new Map());
   const inspectSeqMapRef = useRef<Map<string, number>>(new Map());
   const inFlightInspectMapRef = useRef<Map<string, string>>(new Map());
   const analyticsSeqMapRef = useRef<Map<string, number>>(new Map());
   const inFlightAnalyticsMapRef = useRef<Map<string, string>>(new Map());
   const compareSeqMapRef = useRef<Map<string, number>>(new Map());
+  const cacheStatusSeqMapRef = useRef<Map<string, number>>(new Map());
+  const clearCacheSeqMapRef = useRef<Map<string, number>>(new Map());
+  const inFlightReloadRef = useRef<Set<string>>(new Set());
+  const inFlightLoadMoreRef = useRef<Set<string>>(new Set());
+  const inFlightClearCacheRef = useRef<Set<string>>(new Set());
   const sessionsRef = useRef<SessionTab[]>(workspace.sessions);
 
   useEffect(() => {
     sessionsRef.current = workspace.sessions;
   }, [workspace.sessions]);
+
+  const resetSessionAsyncState = useCallback((sessionId: string, mode: 'bump' | 'delete') => {
+    const seqMaps = [
+      reloadSeqMapRef.current,
+      loadMoreSeqMapRef.current,
+      inspectSeqMapRef.current,
+      analyticsSeqMapRef.current,
+      compareSeqMapRef.current,
+      cacheStatusSeqMapRef.current,
+      clearCacheSeqMapRef.current,
+    ];
+    for (const seqMap of seqMaps) {
+      if (mode === 'bump') {
+        seqMap.set(sessionId, ++requestSeqRef.current);
+      } else {
+        seqMap.delete(sessionId);
+      }
+    }
+    inFlightInspectMapRef.current.delete(sessionId);
+    inFlightAnalyticsMapRef.current.delete(sessionId);
+    inFlightReloadRef.current.delete(sessionId);
+    inFlightLoadMoreRef.current.delete(sessionId);
+    inFlightClearCacheRef.current.delete(sessionId);
+    setComparingSessions((prev) => deleteSessionFromSet(prev, sessionId));
+    setRefreshingSessions((prev) => deleteSessionFromSet(prev, sessionId));
+    setLoadingMoreSessions((prev) => deleteSessionFromSet(prev, sessionId));
+    setClearingCacheSessions((prev) => deleteSessionFromSet(prev, sessionId));
+  }, []);
 
   const activeSession = useMemo(
     () => workspace.sessions.find((s) => s.sessionId === workspace.activeSessionId) ?? null,
@@ -436,6 +613,35 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   );
 
   const isActiveRefreshing = activeSession !== null && refreshingSessions.has(activeSession.sessionId);
+  const isActiveLoadingMore =
+    activeSession !== null && loadingMoreSessions.has(activeSession.sessionId);
+  const isActiveClearingCache =
+    activeSession !== null && clearingCacheSessions.has(activeSession.sessionId);
+
+  const refreshCacheStatus = useCallback(
+    async (sessionId: string) => {
+      if (typeof api.getCacheStatus !== 'function') {
+        return;
+      }
+      const nextSeq = ++requestSeqRef.current;
+      cacheStatusSeqMapRef.current.set(sessionId, nextSeq);
+
+      try {
+        const status = await api.getCacheStatus(sessionId).catch(() => null);
+        if (cacheStatusSeqMapRef.current.get(sessionId) !== nextSeq) {
+          return;
+        }
+        dispatch({
+          type: 'SET_CACHE_STATUS',
+          sessionId,
+          cacheStatus: status ?? null,
+        });
+      } catch {
+        // Degrade safely without surfacing cache diagnostic failures as workspace errors.
+      }
+    },
+    [api],
+  );
 
   const loadCommitInspection = useCallback(
     async (sessionId: string, oid: string, cacheGeneration: number) => {
@@ -484,8 +690,13 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   );
 
   const loadAnalytics = useCallback(
-    async (sessionId: string, historyLimit: number, cacheGeneration: number) => {
-      const requestKey = `${historyLimit}:${cacheGeneration}`;
+    async (
+      sessionId: string,
+      historyLimit: number,
+      cacheGeneration: number,
+      bypassCache: boolean,
+    ) => {
+      const requestKey = `${historyLimit}:${cacheGeneration}:${bypassCache ? '1' : '0'}`;
       if (inFlightAnalyticsMapRef.current.get(sessionId) === requestKey) {
         return;
       }
@@ -494,12 +705,14 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
       inFlightAnalyticsMapRef.current.set(sessionId, requestKey);
 
       try {
-        const analytics = await api.getContributorAnalytics(sessionId, {
+        const analyticsOptions: AnalyticsOptions = {
           limit: historyLimit,
           includeRemoteBranches: true,
           includeTags: true,
           includeLineStats: true,
-        });
+          ...(bypassCache ? { bypassCache: true } : {}),
+        };
+        const analytics = await api.getContributorAnalytics(sessionId, analyticsOptions);
 
         if (analyticsSeqMapRef.current.get(sessionId) !== nextSeq) {
           return;
@@ -511,6 +724,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           analytics,
           error: null,
         });
+        void refreshCacheStatus(sessionId);
       } catch (err) {
         if (analyticsSeqMapRef.current.get(sessionId) === nextSeq) {
           dispatch({
@@ -526,7 +740,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         }
       }
     },
-    [api],
+    [api, refreshCacheStatus],
   );
 
   const handleCompareReferences = useCallback(
@@ -619,18 +833,26 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
     (activeSession.analytics === null || activeSession.analyticsStale) &&
     activeSession.analyticsError === null;
   const activeHistoryLimit = activeSession?.historyLimit ?? DEFAULT_LIMIT;
+  const activeAnalyticsWindowLimit = activeSession?.analyticsWindowLimit ?? DEFAULT_LIMIT;
+  const activeAnalyticsBypassCache = activeSession?.analyticsBypassCache ?? false;
   const isActiveAnalyticsLoading = activeNeedsAnalytics;
 
   useEffect(() => {
     if (!activeSessionId || !activeNeedsAnalytics) {
       return;
     }
-    void loadAnalytics(activeSessionId, activeHistoryLimit, activeCacheGeneration);
+    void loadAnalytics(
+      activeSessionId,
+      activeAnalyticsWindowLimit,
+      activeCacheGeneration,
+      activeAnalyticsBypassCache,
+    );
   }, [
     activeSessionId,
     activeNeedsAnalytics,
-    activeHistoryLimit,
+    activeAnalyticsWindowLimit,
     activeCacheGeneration,
+    activeAnalyticsBypassCache,
     loadAnalytics,
   ]);
 
@@ -687,6 +909,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           history,
           graph,
           historyLimit: DEFAULT_LIMIT,
+          analyticsWindowLimit: DEFAULT_LIMIT,
           includeRemoteBranches: true,
           includeTags: true,
           selectedReference: null,
@@ -698,18 +921,23 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           inspectionError: null,
           analytics: null,
           analyticsStale: true,
+          analyticsBypassCache: false,
           analyticsError: null,
+          cacheStatus: null,
           cacheGeneration: 0,
           compareBaseRef: defaultRefs.baseRef,
           compareTargetRef: defaultRefs.targetRef,
           comparison: null,
           compareError: null,
+          error: null,
         };
 
+        resetSessionAsyncState(opened.sessionId, 'bump');
         dispatch({ type: 'UPSERT_AND_ACTIVATE', tab: nextTab });
         setRecentRepositories(
           saveRecentRepository({ path: opened.summary.path, name: opened.summary.name }),
         );
+        void refreshCacheStatus(opened.sessionId);
       } catch (err) {
         if (openedSessionId && !alreadyExisted) {
           void api.closeRepository(openedSessionId).catch(() => undefined);
@@ -723,7 +951,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         }
       }
     },
-    [api],
+    [api, refreshCacheStatus, resetSessionAsyncState],
   );
 
   const handleBrowseDirectory = useCallback(async () => {
@@ -746,12 +974,25 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
       includeTags: boolean,
       referenceFilter: string | null,
       refreshSummary: boolean,
+      reloadOptions?: {
+        bypassCache?: boolean;
+        preserveWindowLimit?: number;
+      },
     ) => {
+      const bypassCache = Boolean(reloadOptions?.bypassCache);
+      const preserveWindowLimit = reloadOptions?.preserveWindowLimit;
+      const effectiveWindowLimit = preserveWindowLimit ?? nextLimit;
+      const isUnfiltered =
+        referenceFilter === null && includeRemoteBranches && includeTags;
       const nextSeq = ++requestSeqRef.current;
       reloadSeqMapRef.current.set(sessionId, nextSeq);
+      loadMoreSeqMapRef.current.set(sessionId, ++requestSeqRef.current);
+      inFlightReloadRef.current.add(sessionId);
+      inFlightLoadMoreRef.current.delete(sessionId);
+      setLoadingMoreSessions((prev) => deleteSessionFromSet(prev, sessionId));
 
       setRefreshingSessions((prev) => addSessionToSet(prev, sessionId));
-      setError(null);
+      dispatch({ type: 'SET_SESSION_ERROR', sessionId, error: null });
 
       try {
         const options: HistoryOptions = {
@@ -759,6 +1000,7 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           includeRemoteBranches,
           includeTags,
           referenceFilter,
+          ...(bypassCache ? { bypassCache: true } : {}),
         };
 
         const [history, graph, summary] = await Promise.all([
@@ -772,7 +1014,10 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         }
 
         const existingTab = sessionsRef.current.find((s) => s.sessionId === sessionId);
-        const limitChanged = existingTab ? existingTab.historyLimit !== nextLimit : false;
+        const limitChanged = existingTab
+          ? existingTab.historyLimit !== effectiveWindowLimit ||
+            (isUnfiltered && existingTab.analyticsWindowLimit !== effectiveWindowLimit)
+          : false;
         const invalidateCaches = refreshSummary || limitChanged;
 
         if (invalidateCaches) {
@@ -782,52 +1027,184 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
           inFlightAnalyticsMapRef.current.delete(sessionId);
         }
 
+        // Bump loadMoreSeqMapRef again right before UPDATE_SESSION_DATA so a pre-commit
+        // handleLoadMoreCommits cannot merge old-filter results after reloadSession completes.
+        loadMoreSeqMapRef.current.set(sessionId, ++requestSeqRef.current);
+        inFlightLoadMoreRef.current.delete(sessionId);
+        setLoadingMoreSessions((prev) => deleteSessionFromSet(prev, sessionId));
+
         dispatch({
           type: 'UPDATE_SESSION_DATA',
           sessionId,
           summary,
           history,
           graph,
-          historyLimit: nextLimit,
+          historyLimit: effectiveWindowLimit,
+          preserveWindowLimit,
           includeRemoteBranches,
           includeTags,
           selectedReference: referenceFilter,
           invalidateCaches,
+          bypassCache,
         });
+        void refreshCacheStatus(sessionId);
       } catch (err) {
         if (reloadSeqMapRef.current.get(sessionId) === nextSeq) {
-          setError(normalizeAppError(err));
+          dispatch({
+            type: 'SET_SESSION_ERROR',
+            sessionId,
+            error: normalizeAppError(err),
+          });
         }
       } finally {
         if (
           !reloadSeqMapRef.current.has(sessionId) ||
           reloadSeqMapRef.current.get(sessionId) === nextSeq
         ) {
+          inFlightReloadRef.current.delete(sessionId);
           setRefreshingSessions((prev) => deleteSessionFromSet(prev, sessionId));
         }
       }
     },
-    [api],
+    [api, refreshCacheStatus],
   );
+
+  const handleLoadMoreCommits = useCallback(async () => {
+    const sessionId = activeSessionId;
+    if (!sessionId) {
+      return;
+    }
+    if (
+      inFlightLoadMoreRef.current.has(sessionId) ||
+      inFlightReloadRef.current.has(sessionId) ||
+      loadingMoreSessions.has(sessionId) ||
+      refreshingSessions.has(sessionId)
+    ) {
+      return;
+    }
+    const tab = sessionsRef.current.find((s) => s.sessionId === sessionId);
+    if (!tab) {
+      return;
+    }
+
+    const currentCount = tab.history.commits.length;
+    const pageSize = Math.min(
+      tab.historyLimit,
+      MAX_LOAD_MORE_PAGE_SIZE,
+      MAX_WORKSPACE_HISTORY_CAP - currentCount,
+    );
+    if (pageSize <= 0) {
+      return;
+    }
+
+    const expectedReloadSeq = reloadSeqMapRef.current.get(sessionId) ?? 0;
+    const nextLoadMoreSeq = ++requestSeqRef.current;
+    loadMoreSeqMapRef.current.set(sessionId, nextLoadMoreSeq);
+    inFlightLoadMoreRef.current.add(sessionId);
+    setLoadingMoreSessions((prev) => addSessionToSet(prev, sessionId));
+    dispatch({ type: 'SET_SESSION_ERROR', sessionId, error: null });
+
+    try {
+      const [page, graph] = await Promise.all([
+        api.getCommitHistory(sessionId, {
+          limit: pageSize,
+          offset: currentCount,
+          includeRemoteBranches: tab.includeRemoteBranches,
+          includeTags: tab.includeTags,
+          referenceFilter: tab.selectedReference,
+        }),
+        api.getCommitGraph(sessionId, {
+          limit: currentCount + pageSize,
+          offset: 0,
+          includeRemoteBranches: tab.includeRemoteBranches,
+          includeTags: tab.includeTags,
+          referenceFilter: tab.selectedReference,
+        }),
+      ]);
+
+      if (
+        loadMoreSeqMapRef.current.get(sessionId) !== nextLoadMoreSeq ||
+        (reloadSeqMapRef.current.get(sessionId) ?? 0) !== expectedReloadSeq
+      ) {
+        return;
+      }
+
+      const latestTab = sessionsRef.current.find((s) => s.sessionId === sessionId);
+      if (!latestTab) {
+        return;
+      }
+
+      const mergedHistory = mergeCommitHistoryPage(
+        latestTab.history,
+        page,
+        latestTab.historyLimit,
+      );
+      const mergedCommits = mergedHistory.commits;
+      const drifted =
+        graph.nodes.length !== mergedCommits.length ||
+        mergedCommits.some((commit, idx) => graph.nodes[idx]?.oid !== commit.oid);
+
+      if (drifted) {
+        const recoveryLimit = Math.min(currentCount + pageSize, MAX_WORKSPACE_HISTORY_CAP);
+        await reloadSession(
+          sessionId,
+          recoveryLimit,
+          latestTab.includeRemoteBranches,
+          latestTab.includeTags,
+          latestTab.selectedReference,
+          true,
+          { preserveWindowLimit: latestTab.historyLimit },
+        );
+        return;
+      }
+
+      dispatch({
+        type: 'APPEND_COMMIT_PAGE',
+        sessionId,
+        history: mergedHistory,
+        graph,
+      });
+      void refreshCacheStatus(sessionId);
+    } catch (err) {
+      if (
+        loadMoreSeqMapRef.current.get(sessionId) === nextLoadMoreSeq &&
+        (reloadSeqMapRef.current.get(sessionId) ?? 0) === expectedReloadSeq
+      ) {
+        dispatch({
+          type: 'SET_SESSION_ERROR',
+          sessionId,
+          error: normalizeAppError(err),
+        });
+      }
+    } finally {
+      if (
+        !loadMoreSeqMapRef.current.has(sessionId) ||
+        loadMoreSeqMapRef.current.get(sessionId) === nextLoadMoreSeq
+      ) {
+        inFlightLoadMoreRef.current.delete(sessionId);
+        setLoadingMoreSessions((prev) => deleteSessionFromSet(prev, sessionId));
+      }
+    }
+  }, [
+    activeSessionId,
+    api,
+    loadingMoreSessions,
+    refreshCacheStatus,
+    refreshingSessions,
+    reloadSession,
+  ]);
 
   const handleCloseSession = useCallback(
     async (sessionId: string) => {
-      reloadSeqMapRef.current.delete(sessionId);
-      inspectSeqMapRef.current.delete(sessionId);
-      inFlightInspectMapRef.current.delete(sessionId);
-      analyticsSeqMapRef.current.delete(sessionId);
-      inFlightAnalyticsMapRef.current.delete(sessionId);
-      compareSeqMapRef.current.delete(sessionId);
-      setRefreshingSessions((prev) => deleteSessionFromSet(prev, sessionId));
-      setComparingSessions((prev) => deleteSessionFromSet(prev, sessionId));
+      resetSessionAsyncState(sessionId, 'delete');
+      dispatch({ type: 'CLOSE_SESSION', sessionId });
       try {
         await api.closeRepository(sessionId);
       } catch {
         // Best-effort cleanup in registry; still remove tab from UI
       }
-      dispatch({ type: 'CLOSE_SESSION', sessionId });
     },
-    [api],
+    [api, resetSessionAsyncState],
   );
 
   const handleRemoveRecent = useCallback((path: string) => {
@@ -864,6 +1241,12 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
   const activeSelectedReference = activeSession?.selectedReference ?? null;
 
   const handleDismissError = useCallback(() => setError(null), []);
+  const handleDismissSessionError = useCallback(() => {
+    if (!activeSessionId) {
+      return;
+    }
+    dispatch({ type: 'SET_SESSION_ERROR', sessionId: activeSessionId, error: null });
+  }, [activeSessionId]);
   const handleBrowseClick = useCallback(() => {
     void handleBrowseDirectory();
   }, [handleBrowseDirectory]);
@@ -909,7 +1292,11 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
     ],
   );
   const handleRefreshSession = useCallback(() => {
-    if (!activeSessionId) {
+    if (
+      !activeSessionId ||
+      inFlightReloadRef.current.has(activeSessionId) ||
+      refreshingSessions.has(activeSessionId)
+    ) {
       return;
     }
     void reloadSession(
@@ -926,8 +1313,104 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
     activeIncludeRemoteBranches,
     activeIncludeTags,
     activeSelectedReference,
+    refreshingSessions,
     reloadSession,
   ]);
+  const handleForceRefreshSession = useCallback(() => {
+    if (
+      !activeSessionId ||
+      inFlightReloadRef.current.has(activeSessionId) ||
+      refreshingSessions.has(activeSessionId)
+    ) {
+      return;
+    }
+    void reloadSession(
+      activeSessionId,
+      activeHistoryLimit,
+      activeIncludeRemoteBranches,
+      activeIncludeTags,
+      activeSelectedReference,
+      true,
+      { bypassCache: true },
+    );
+  }, [
+    activeSessionId,
+    activeHistoryLimit,
+    activeIncludeRemoteBranches,
+    activeIncludeTags,
+    activeSelectedReference,
+    refreshingSessions,
+    reloadSession,
+  ]);
+  const handleClearRepositoryCache = useCallback(
+    async (clearAll = false) => {
+      const sessionId = activeSessionId;
+      if (!sessionId) {
+        return;
+      }
+      if (
+        inFlightClearCacheRef.current.has(sessionId) ||
+        clearingCacheSessions.has(sessionId)
+      ) {
+        return;
+      }
+      if (clearAll) {
+        for (const tab of sessionsRef.current) {
+          clearCacheSeqMapRef.current.set(tab.sessionId, ++requestSeqRef.current);
+          cacheStatusSeqMapRef.current.set(tab.sessionId, ++requestSeqRef.current);
+          if (tab.sessionId !== sessionId) {
+            inFlightClearCacheRef.current.delete(tab.sessionId);
+            setClearingCacheSessions((prev) => deleteSessionFromSet(prev, tab.sessionId));
+          }
+        }
+      }
+      const nextSeq = ++requestSeqRef.current;
+      clearCacheSeqMapRef.current.set(sessionId, nextSeq);
+      cacheStatusSeqMapRef.current.set(sessionId, ++requestSeqRef.current);
+      inFlightClearCacheRef.current.add(sessionId);
+      setClearingCacheSessions((prev) => addSessionToSet(prev, sessionId));
+      dispatch({ type: 'SET_SESSION_ERROR', sessionId, error: null });
+
+      try {
+        if (typeof api.clearRepositoryCache !== 'function') {
+          return;
+        }
+        const result = await api.clearRepositoryCache(sessionId, clearAll);
+        if (clearCacheSeqMapRef.current.get(sessionId) !== nextSeq) {
+          return;
+        }
+        if (clearAll) {
+          dispatch({ type: 'SET_ALL_CACHE_STATUS', cacheStatus: result.status });
+        } else {
+          dispatch({
+            type: 'SET_CACHE_STATUS',
+            sessionId,
+            cacheStatus: result.status,
+          });
+        }
+      } catch (err) {
+        if (clearCacheSeqMapRef.current.get(sessionId) === nextSeq) {
+          dispatch({
+            type: 'SET_SESSION_ERROR',
+            sessionId,
+            error: normalizeAppError(err),
+          });
+        }
+      } finally {
+        if (
+          !clearCacheSeqMapRef.current.has(sessionId) ||
+          clearCacheSeqMapRef.current.get(sessionId) === nextSeq
+        ) {
+          inFlightClearCacheRef.current.delete(sessionId);
+          setClearingCacheSessions((prev) => deleteSessionFromSet(prev, sessionId));
+        }
+      }
+    },
+    [activeSessionId, api, clearingCacheSessions],
+  );
+  const handleLoadMoreClick = useCallback(() => {
+    void handleLoadMoreCommits();
+  }, [handleLoadMoreCommits]);
   const handleSelectReference = useCallback(
     (refName: string | null) => {
       if (!activeSessionId) {
@@ -1202,9 +1685,9 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
         />
       ) : (
         <main className="workspace-root" id="main-content" tabIndex={-1}>
-          {error ? (
+          {activeSession.error ? (
             <div style={{ padding: '10px 14px 0' }}>
-              <ErrorBanner error={error} onDismiss={handleDismissError} />
+              <ErrorBanner error={activeSession.error} onDismiss={handleDismissSessionError} />
             </div>
           ) : null}
 
@@ -1216,12 +1699,16 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
             selectedReference={activeSession.selectedReference}
             historyLimit={activeSession.historyLimit}
             isRefreshing={isActiveRefreshing}
+            cacheStatus={activeSession.cacheStatus}
+            isClearingCache={isActiveClearingCache}
             activeView={activeSession.activeView}
             viewTabIdPrefix={viewTabIdPrefix}
             viewPanelId={viewPanelId}
             onSelectView={handleSelectView}
             onChangeHistoryLimit={handleChangeHistoryLimit}
             onRefresh={handleRefreshSession}
+            onForceRefresh={handleForceRefreshSession}
+            onClearCache={handleClearRepositoryCache}
           />
 
           {activeSession.activeView === 'history' ? (
@@ -1250,9 +1737,12 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
                 selectedCommitOid={activeSession.selectedCommitOid}
                 includeRemoteBranches={activeSession.includeRemoteBranches}
                 includeTags={activeSession.includeTags}
+                isLoadingMore={isActiveLoadingMore}
+                isRefreshing={isActiveRefreshing}
                 onToggleRemoteBranches={handleToggleRemoteBranches}
                 onToggleTags={handleToggleTags}
                 onSelectCommit={handleSelectCommit}
+                onLoadMore={handleLoadMoreClick}
               />
 
               <CommitDetailPanel
@@ -1282,8 +1772,13 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
                 analytics={activeSession.analytics}
                 isLoading={isActiveAnalyticsLoading}
                 error={activeSession.analyticsError}
+                historyLimit={activeAnalyticsWindowLimit}
+                cacheStatus={activeSession.cacheStatus}
+                isClearingCache={isActiveClearingCache}
                 onRetry={handleRetryAnalytics}
                 onNavigateView={handleSelectView}
+                onForceRefresh={handleForceRefreshSession}
+                onClearCache={handleClearRepositoryCache}
               />
             </div>
           ) : activeSession.activeView === 'compare' ? (
@@ -1319,8 +1814,10 @@ export function App({ api = tauriRepoLensApi }: AppProps) {
                 analytics={activeSession.analytics}
                 isLoading={isActiveAnalyticsLoading}
                 error={activeSession.analyticsError}
-                historyLimit={activeSession.historyLimit}
+                historyLimit={activeAnalyticsWindowLimit}
+                cacheStatus={activeSession.cacheStatus}
                 onRetry={handleRetryAnalytics}
+                onForceRefresh={handleForceRefreshSession}
               />
             </div>
           )}

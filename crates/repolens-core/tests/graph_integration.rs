@@ -617,6 +617,10 @@ fn graph_handles_empty_repository_non_topological_input_and_cycles_safely() {
             remote_branches: Vec::new(),
             tags: Vec::new(),
         },
+        offset: 0,
+        has_more: false,
+        next_offset: None,
+        cache_hit: None,
     };
 
     let normalized = build_commit_graph_from_history(&out_of_order).expect("normalized");
@@ -753,6 +757,10 @@ fn graph_separates_visible_merge_parent_from_boundary_mainline_and_minimizes_cro
             remote_branches: Vec::new(),
             tags: Vec::new(),
         },
+        offset: 0,
+        has_more: false,
+        next_offset: None,
+        cache_hit: None,
     };
 
     let boundary_graph =
@@ -808,6 +816,10 @@ fn graph_separates_visible_merge_parent_from_boundary_mainline_and_minimizes_cro
             remote_branches: Vec::new(),
             tags: Vec::new(),
         },
+        offset: 0,
+        has_more: false,
+        next_offset: None,
+        cache_hit: None,
     };
 
     let crossing_graph =
@@ -881,6 +893,10 @@ fn graph_handles_2000_parallel_branches_sharing_one_root_commit() {
             remote_branches: Vec::new(),
             tags: Vec::new(),
         },
+        offset: 0,
+        has_more: false,
+        next_offset: None,
+        cache_hit: None,
     };
 
     let graph = build_commit_graph_from_history(&history).expect("2000-branch graph");
@@ -968,6 +984,10 @@ fn graph_handles_2000_concurrent_parallel_lanes_with_shared_ancestors() {
             remote_branches: Vec::new(),
             tags: Vec::new(),
         },
+        offset: 0,
+        has_more: false,
+        next_offset: None,
+        cache_hit: None,
     };
 
     let graph = build_commit_graph_from_history(&history).expect("2000-lane graph");

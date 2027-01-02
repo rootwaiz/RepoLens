@@ -1,7 +1,8 @@
 use repolens_core::{
-    compute_commit_diff, compute_contributor_analytics, inspect_commit_detail, open_repository_at,
-    AnalyticsOptions, CommitDetail, CommitDiff, CompareOptions, ContributorAnalytics, CoreError,
-    DiffOptions, ErrorCode, OpenedRepository, ReferenceComparison,
+    compute_commit_diff, compute_contributor_analytics, compute_contributor_analytics_cached,
+    inspect_commit_detail, open_repository_at, AnalyticsOptions, CommitDetail, CommitDiff,
+    CompareOptions, ContributorAnalytics, CoreError, DiffOptions, ErrorCode, OpenedRepository,
+    ReferenceComparison,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -88,8 +89,12 @@ pub async fn get_contributor_analytics(
     options: Option<AnalyticsOptions>,
     state: State<'_, AppState>,
 ) -> Result<ContributorAnalytics, AppError> {
-    with_open_repository(session_id, state, move |opened| {
-        compute_contributor_analytics(opened, options.as_ref())
+    let cache = state.cache()?;
+    with_open_repository(session_id, state, move |opened| match cache.as_ref() {
+        Some(sqlite_cache) => {
+            compute_contributor_analytics_cached(opened, options.as_ref(), sqlite_cache)
+        }
+        None => compute_contributor_analytics(opened, options.as_ref()),
     })
     .await
 }

@@ -43,8 +43,8 @@ pnpm tauri dev
 Keep responsibilities strictly separated across the three layers:
 
 1. **`crates/repolens-core` (Core Git Engine)**
-   - Owns repository loading/canonicalization, reference discovery, commit history traversal, deterministic graph layout, unified diff generation, reference comparison, and contributor analytics.
-   - Depends only on `git2`, `serde`, and `thiserror`.
+   - Owns repository loading/canonicalization, reference discovery, commit history traversal (including pagination), deterministic graph layout, unified diff generation, reference comparison, contributor analytics (with UTC cadence and bounded hotspots), and persistent local SQLite caching (`cache/`).
+   - Depends only on `git2`, `rusqlite` (`0.44`, `default-features = false, features = ["bundled"]`), `serde`, `serde_json`, and `thiserror` (plus `tempfile` in `[dev-dependencies]`).
    - **Never** add Tauri, UI, webview, or IPC dependencies here.
 
 2. **`src-tauri` (Desktop Runtime & IPC Boundary)**
@@ -53,7 +53,7 @@ Keep responsibilities strictly separated across the three layers:
    - **Never** embed Git traversal, diffing, or graph algorithms inside `src-tauri`.
 
 3. **`src/` (React 19 + TypeScript 6 Frontend)**
-   - Owns workspace tabs, UI state, SVG rendering/virtualization, diff/analytics presentation, and typed IPC calls in `src/services/tauriClient.ts` paired with `src/types/repository.ts`.
+   - Owns workspace tabs, UI state, SVG rendering/virtualization, diff/analytics presentation, and the 12 typed IPC calls in `src/services/tauriClient.ts` paired with `src/types/repository.ts` (covered by the Vitest + React Testing Library suite in `tests/`).
    - Keep commit graph topology and repository math in `repolens-core`; keep viewport pixel coordinates, scroll virtualization, and UI interactions in the frontend.
 
 ---
@@ -64,7 +64,7 @@ Every change must uphold these core invariants:
 
 - **No Git CLI shelling out**: Never invoke `Command::new("git")` or spawn external Git processes. All repository inspection must use `git2` in `crates/repolens-core`.
 - **No `.unwrap()` or `.expect()` in production Rust**: Propagate typed `CoreError` and `AppError` errors cleanly across crate and IPC boundaries. (Test code in `#[cfg(test)]` and `tests/` may use `.expect(...)`.)
-- **Strict read-only `git2` usage**: Never mutate repositories, references, working trees, objects, indexes, or Git config. Keep `git2` configured with `default-features = false` in root `Cargo.toml` so no network transports (HTTP/SSH) are compiled in.
+- **Strict read-only `git2` usage**: Never mutate repositories, references, working trees, objects, indexes, or Git config. Keep `git2` configured with `default-features = false` in root `Cargo.toml` so no network transports (HTTP/SSH) are compiled in. Keep SQLite caching (`crates/repolens-core/src/cache/`) strictly isolated in OS `app_cache_dir()` using parameterized SQL (`rusqlite::params!`) and live `git2` fallback.
 - **Bounded resource limits**: Every traversal, diff, comparison, and analytics path must enforce explicit defaults and hard upper clamps (`DEFAULT_HISTORY_LIMIT` / `MAX_HISTORY_LIMIT`, `DEFAULT_MAX_DIFF_*` / `MAX_DIFF_*`, `MAX_INSPECTABLE_BLOB_BYTES`, `DEFAULT_COMPARE_*` / `MAX_COMPARE_*`, `DEFAULT_ANALYTICS_*` / `MAX_ANALYTICS_DIFF_COMMITS`) and emit clear truncation flags rather than crashing or hanging on huge repositories.
 - **Cross-platform path safety**: Use `std::path::{Path, PathBuf}` in Rust (never assume `/` or `\` separators) and preserve `canonicalize_clean_path` handling for Windows verbatim prefixes (`\\?\`).
 - **React 19 & TypeScript strictness**: Keep `tsconfig.json` flags clean (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noUncheckedIndexedAccess`, `noFallthroughCasesInSwitch`) and satisfy ESLint (`eslint-plugin-react-hooks`, `@typescript-eslint/no-unused-vars`).

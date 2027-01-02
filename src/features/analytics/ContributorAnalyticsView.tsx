@@ -1,7 +1,25 @@
 import { memo, useId, useMemo } from 'react';
-import { Activity, AlertTriangle, BarChart3, Calendar, RefreshCw, Users } from 'lucide-react';
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Calendar,
+  Clock,
+  Database,
+  Flame,
+  RefreshCw,
+  RotateCcw,
+  Users,
+} from 'lucide-react';
 import { ErrorBanner } from '../../components/ErrorBanner';
-import type { ActivityBucket, AppError, ContributorAnalytics } from '../../types/repository';
+import type {
+  ActivityBucket,
+  AppError,
+  ContributorAnalytics,
+  RepositoryCacheStatus,
+  RepositoryHotspots,
+  TemporalCadence,
+} from '../../types/repository';
 import './workspaceViews.css';
 
 export interface ContributorAnalyticsViewProps {
@@ -10,10 +28,18 @@ export interface ContributorAnalyticsViewProps {
   error: AppError | null;
   historyLimit: number;
   onRetry: () => void;
+  cacheStatus?: RepositoryCacheStatus | null;
+  onForceRefresh?: () => void;
 }
 
 const MAX_MONTHLY_CHART_BARS = 24;
 const MAX_DAILY_ACTIVE_ITEMS = 30;
+const UTC_WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+const UTC_HOURS = Array.from({ length: 24 }, (_, idx) => idx);
+const HEATMAP_HOUR_TICKS = [0, 3, 6, 9, 12, 15, 18, 21] as const;
+const HEATMAP_LEVELS = [0, 1, 2, 3, 4] as const;
+
+type IntensityLevel = (typeof HEATMAP_LEVELS)[number];
 
 function formatUtcDate(seconds: number): string {
   if (!Number.isFinite(seconds)) {
@@ -27,6 +53,54 @@ function formatUtcDate(seconds: number): string {
   const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(date.getUTCDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatPeakHourUtc(hour: number | null): string {
+  if (hour === null || !Number.isFinite(hour)) {
+    return '—';
+  }
+  const clamped = Math.max(0, Math.min(23, Math.trunc(hour)));
+  return `${String(clamped).padStart(2, '0')}:00 UTC`;
+}
+
+function formatExtensionLabel(extension: string): string {
+  const trimmed = extension.trim();
+  if (!trimmed || trimmed === '(no ext)' || trimmed.startsWith('.')) {
+    return trimmed || '(no ext)';
+  }
+  return `.${trimmed}`;
+}
+
+function getIntensityLevel(count: number, maxCount: number): IntensityLevel {
+  if (count <= 0 || maxCount <= 0) {
+    return 0;
+  }
+  const ratio = count / maxCount;
+  if (ratio <= 0.25) {
+    return 1;
+  }
+  if (ratio <= 0.5) {
+    return 2;
+  }
+  if (ratio <= 0.75) {
+    return 3;
+  }
+  return 4;
+}
+
+function LineStatPair({
+  additions,
+  deletions,
+}: {
+  additions: number;
+  deletions: number;
+}) {
+  return (
+    <span className="wv-stat-pair">
+      <span className="wv-stat-add">+{additions.toLocaleString()}</span>
+      <span className="wv-stat-del">-{deletions.toLocaleString()}</span>
+    </span>
+  );
 }
 
 function UtcDateCell({ seconds }: { seconds: number }) {
@@ -187,10 +261,10 @@ function ActivityTimelineSection({
                     <td className="wv-num-col">{bucket.commitCount.toLocaleString()}</td>
                     {lineStatsAvailable ? (
                       <td className="wv-num-col">
-                        <span className="wv-stat-pair">
-                          <span className="wv-stat-add">+{bucket.additions.toLocaleString()}</span>
-                          <span className="wv-stat-del">-{bucket.deletions.toLocaleString()}</span>
-                        </span>
+                        <LineStatPair
+                          additions={bucket.additions}
+                          deletions={bucket.deletions}
+                        />
                       </td>
                     ) : null}
                   </tr>
@@ -204,14 +278,374 @@ function ActivityTimelineSection({
   );
 }
 
+function TemporalCadenceSection({
+  cadence,
+  totalCommitsAnalyzed,
+}: {
+  cadence: TemporalCadence;
+  totalCommitsAnalyzed: number;
+}) {
+  const { matrix, weekdayCounts, maxCellCount, maxWeekdayCount } = useMemo(() => {
+    const normalizedMatrix = UTC_WEEKDAY_LABELS.map((_, dayIdx) =>
+      UTC_HOURS.map((hourIdx) => {
+        const raw = cadence.weekdayHourMatrix?.[dayIdx]?.[hourIdx];
+        return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
+      }),
+    );
+
+    const counts = UTC_WEEKDAY_LABELS.map((label, dayIdx) => {
+      const fromEntry =
+        cadence.byWeekday?.find((item) => item.weekday === dayIdx || item.label === label) ??
+        cadence.byWeekday?.[dayIdx];
+      if (fromEntry && Number.isFinite(fromEntry.commitCount) && fromEntry.commitCount >= 0) {
+        return fromEntry.commitCount;
+      }
+      return normalizedMatrix[dayIdx]?.reduce((acc, cell) => acc + cell, 0) ?? 0;
+    });
+
+    let cellMax = 0;
+    for (const row of normalizedMatrix) {
+      for (const value of row) {
+        if (value > cellMax) {
+          cellMax = value;
+        }
+      }
+    }
+
+    const dayMax = Math.max(0, ...counts);
+
+    return {
+      matrix: normalizedMatrix,
+      weekdayCounts: counts,
+      maxCellCount: cellMax,
+      maxWeekdayCount: dayMax,
+    };
+  }, [cadence]);
+
+  const peakDayLabel = cadence.peakWeekday ?? '—';
+  const peakHourLabel = formatPeakHourUtc(cadence.peakHourUtc);
+
+  const labelColWidth = 38;
+  const headerHeight = 18;
+  const cellSize = 18;
+  const cellGap = 3;
+  const step = cellSize + cellGap;
+  const svgWidth = labelColWidth + 24 * step - cellGap + 8;
+  const svgHeight = headerHeight + 7 * step - cellGap + 8;
+
+  const heatmapAriaLabel = `7-day by 24-hour UTC commit cadence heatmap across ${totalCommitsAnalyzed.toLocaleString()} commits. Peak day: ${peakDayLabel}. Peak hour: ${peakHourLabel}.`;
+
+  return (
+    <section className="wv-panel wv-cadence-panel" aria-label="Temporal Commit Cadence (UTC)">
+      <div className="wv-panel-header">
+        <h3 className="wv-panel-title">
+          <Clock size={15} aria-hidden="true" />
+          <span>Temporal Commit Cadence (UTC)</span>
+        </h3>
+        <div className="wv-cadence-peaks">
+          <span className="wv-badge wv-badge-accent">
+            <span>Peak Day:</span>
+            <strong>{peakDayLabel}</strong>
+          </span>
+          <span className="wv-badge wv-badge-accent">
+            <span>Peak Hour:</span>
+            <strong>{peakHourLabel}</strong>
+          </span>
+        </div>
+      </div>
+
+      <div className="wv-cadence-layout">
+        <div className="wv-heatmap-card">
+          <div className="wv-heatmap-scroll">
+            <svg
+              className="wv-heatmap-svg"
+              viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+              role="img"
+              aria-label={heatmapAriaLabel}
+            >
+              {HEATMAP_HOUR_TICKS.map((hour) => {
+                const x = labelColWidth + hour * step + cellSize / 2;
+                return (
+                  <text
+                    key={hour}
+                    x={x}
+                    y={12}
+                    textAnchor="middle"
+                    className="wv-heatmap-axis-label"
+                    aria-hidden="true"
+                  >
+                    {String(hour).padStart(2, '0')}
+                  </text>
+                );
+              })}
+
+              {UTC_WEEKDAY_LABELS.map((dayLabel, dayIdx) => {
+                const y = headerHeight + dayIdx * step;
+                const row = matrix[dayIdx] ?? [];
+                return (
+                  <g key={dayLabel}>
+                    <text
+                      x={labelColWidth - 6}
+                      y={y + cellSize / 2 + 3.5}
+                      textAnchor="end"
+                      className="wv-heatmap-axis-label"
+                      aria-hidden="true"
+                    >
+                      {dayLabel}
+                    </text>
+                    {UTC_HOURS.map((hour) => {
+                      const count = row[hour] ?? 0;
+                      const level = getIntensityLevel(count, maxCellCount);
+                      const x = labelColWidth + hour * step;
+                      const hourStr = String(hour).padStart(2, '0');
+                      const tooltip = `${dayLabel} ${hourStr}:00 UTC: ${count.toLocaleString()} commit${count === 1 ? '' : 's'}`;
+
+                      return (
+                        <rect
+                          key={`${dayLabel}-${hour}`}
+                          x={x}
+                          y={y}
+                          width={cellSize}
+                          height={cellSize}
+                          rx={3}
+                          className={`wv-heatmap-cell wv-heatmap-cell-${level}`}
+                          data-level={level}
+                        >
+                          <title>{tooltip}</title>
+                        </rect>
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+
+          <div className="wv-heatmap-legend">
+            <span className="wv-panel-meta">UTC Hours (00:00–23:59)</span>
+            <span className="wv-heatmap-scale" aria-hidden="true">
+              <span className="wv-panel-meta">Less</span>
+              {HEATMAP_LEVELS.map((level) => (
+                <span
+                  key={level}
+                  className={`wv-heatmap-swatch wv-heatmap-swatch-${level}`}
+                />
+              ))}
+              <span className="wv-panel-meta">More</span>
+            </span>
+          </div>
+        </div>
+
+        <div className="wv-cadence-strip-card">
+          <h4 className="wv-cadence-strip-title">Weekday Distribution (UTC)</h4>
+          <ul className="wv-cadence-strip" aria-label="Weekday commit distribution">
+            {UTC_WEEKDAY_LABELS.map((dayLabel, dayIdx) => {
+              const count = weekdayCounts[dayIdx] ?? 0;
+              const isPeak = cadence.peakWeekday === dayLabel && count > 0;
+              const level = getIntensityLevel(count, maxWeekdayCount);
+              const barPct =
+                count > 0 && maxWeekdayCount > 0
+                  ? Math.max(4, Math.round((count / maxWeekdayCount) * 100))
+                  : 0;
+
+              return (
+                <li
+                  key={dayLabel}
+                  className={isPeak ? 'wv-cadence-row wv-cadence-row-peak' : 'wv-cadence-row'}
+                  title={`${dayLabel}: ${count.toLocaleString()} commit${count === 1 ? '' : 's'}`}
+                >
+                  <span className="wv-cadence-day">{dayLabel}</span>
+                  <div className="wv-cadence-bar-track" aria-hidden="true">
+                    <div
+                      className={`wv-cadence-bar-fill wv-cadence-level-${level}`}
+                      style={{ width: `${barPct}%` }}
+                    />
+                  </div>
+                  <span className="wv-cadence-count">{count.toLocaleString()}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RepositoryHotspotsSection({
+  hotspots,
+  totalCommitsAnalyzed,
+}: {
+  hotspots: RepositoryHotspots;
+  totalCommitsAnalyzed: number;
+}) {
+  return (
+    <section
+      className="wv-hotspot-section"
+      aria-label="Bounded File and Extension Hotspots"
+    >
+      <div className="wv-panel wv-hotspot-header-panel">
+        <div className="wv-panel-header">
+          <h3 className="wv-panel-title">
+            <Flame size={15} aria-hidden="true" />
+            <span>Bounded File &amp; Extension Hotspots</span>
+          </h3>
+          <div className="wv-actions">
+            {hotspots.truncated ? (
+              <span className="wv-badge wv-badge-warn">
+                <AlertTriangle size={12} aria-hidden="true" />
+                <span>Bounded Window</span>
+              </span>
+            ) : null}
+            <span className="wv-panel-meta">
+              {hotspots.commitsAnalyzed.toLocaleString()}{' '}
+              {hotspots.commitsAnalyzed === 1 ? 'commit' : 'commits'} inspected
+            </span>
+          </div>
+        </div>
+
+        {hotspots.truncated ? (
+          <div className="wv-banner-warn" role="status">
+            <div className="wv-banner-content">
+              <AlertTriangle size={15} aria-hidden="true" className="wv-banner-icon" />
+              <span>
+                Hotspots reflect {hotspots.commitsAnalyzed.toLocaleString()} of{' '}
+                {totalCommitsAnalyzed.toLocaleString()} commits (bounded inspection window).
+              </span>
+            </div>
+          </div>
+        ) : null}
+
+        {!hotspots.available ? (
+          <div className="wv-empty-panel wv-hotspot-empty">
+            <p className="wv-empty-body">
+              File and extension hotspots are unavailable because line/diff inspection is disabled
+              or commits reached a shallow clone boundary.
+            </p>
+          </div>
+        ) : null}
+      </div>
+
+      {hotspots.available ? (
+        <div className="wv-two-col">
+          <section className="wv-panel" aria-label="Top Modified Files">
+            <div className="wv-panel-header">
+              <h4 className="wv-panel-title">Top Modified Files</h4>
+              <span className="wv-panel-meta">
+                {hotspots.files.length.toLocaleString()} file
+                {hotspots.files.length === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            {hotspots.files.length === 0 ? (
+              <p className="wv-panel-meta wv-panel-empty">
+                No file modifications recorded in the inspected window.
+              </p>
+            ) : (
+              <div className="wv-table-wrap">
+                <table className="wv-table" aria-label="Top Modified Files">
+                  <thead>
+                    <tr>
+                      <th scope="col">Path</th>
+                      <th scope="col" className="wv-num-col">
+                        Touches
+                      </th>
+                      <th scope="col" className="wv-num-col">
+                        Changes
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hotspots.files.map((file) => (
+                      <tr key={file.path}>
+                        <td>
+                          <span className="wv-file-path" title={file.path}>
+                            {file.path}
+                          </span>
+                        </td>
+                        <td className="wv-num-col">{file.touchCount.toLocaleString()}</td>
+                        <td className="wv-num-col">
+                          <LineStatPair additions={file.additions} deletions={file.deletions} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="wv-panel" aria-label="Top File Extensions">
+            <div className="wv-panel-header">
+              <h4 className="wv-panel-title">Top File Extensions</h4>
+              <span className="wv-panel-meta">
+                {hotspots.extensions.length.toLocaleString()} extension
+                {hotspots.extensions.length === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            {hotspots.extensions.length === 0 ? (
+              <p className="wv-panel-meta wv-panel-empty">
+                No file extensions recorded in the inspected window.
+              </p>
+            ) : (
+              <div className="wv-table-wrap">
+                <table className="wv-table" aria-label="Top File Extensions">
+                  <thead>
+                    <tr>
+                      <th scope="col">Extension</th>
+                      <th scope="col" className="wv-num-col">
+                        Files
+                      </th>
+                      <th scope="col" className="wv-num-col">
+                        Touches
+                      </th>
+                      <th scope="col" className="wv-num-col">
+                        Changes
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hotspots.extensions.map((ext) => (
+                      <tr key={ext.extension}>
+                        <td>
+                          <span className="wv-badge wv-hotspot-ext">
+                            {formatExtensionLabel(ext.extension)}
+                          </span>
+                        </td>
+                        <td className="wv-num-col">{ext.distinctFileCount.toLocaleString()}</td>
+                        <td className="wv-num-col">{ext.touchCount.toLocaleString()}</td>
+                        <td className="wv-num-col">
+                          <LineStatPair additions={ext.additions} deletions={ext.deletions} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
   analytics,
   isLoading,
   error,
   historyLimit,
   onRetry,
+  cacheStatus,
+  onForceRefresh,
 }: ContributorAnalyticsViewProps) {
   const isPartial = Boolean(analytics && (analytics.isPartial || analytics.historyTruncated));
+  const showCacheBadge =
+    (analytics !== null && typeof analytics.cacheHit === 'boolean') || Boolean(cacheStatus);
+  const isCacheHit =
+    analytics?.cacheHit === true ||
+    (analytics?.cacheHit == null && cacheStatus?.lastAnalyticsSource === 'sqliteCache');
 
   return (
     <section className="wv-root" aria-label="Contributor analytics">
@@ -223,6 +657,25 @@ export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
               <span className="wv-badge wv-badge-warn">
                 <AlertTriangle size={12} aria-hidden="true" />
                 <span>Partial History</span>
+              </span>
+            ) : null}
+            {showCacheBadge ? (
+              <span
+                className={
+                  isCacheHit
+                    ? 'wv-badge wv-cache-badge wv-cache-badge-hit'
+                    : 'wv-badge wv-cache-badge wv-cache-badge-live'
+                }
+                title={
+                  isCacheHit
+                    ? 'Served from persistent local SQLite cache'
+                    : cacheStatus && !cacheStatus.cacheAvailable
+                      ? 'SQLite cache unavailable; computed live from Git history'
+                      : 'Computed live from Git history'
+                }
+              >
+                <Database size={12} aria-hidden="true" />
+                <span>{isCacheHit ? 'SQLite Cache' : 'Live'}</span>
               </span>
             ) : null}
           </div>
@@ -241,6 +694,17 @@ export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
             <RefreshCw size={14} aria-hidden="true" />
             <span>{isLoading ? 'Refreshing...' : 'Refresh Analytics'}</span>
           </button>
+          {onForceRefresh ? (
+            <button
+              type="button"
+              className="wv-btn wv-cache-btn"
+              onClick={onForceRefresh}
+              disabled={isLoading}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              <span>Force Refresh (Bypass Cache)</span>
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -338,13 +802,11 @@ export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
               <span className="wv-kpi-label">Line Changes</span>
               {analytics.lineStatsAvailable ? (
                 <>
-                  <span className="wv-kpi-value-sm wv-stat-pair">
-                    <span className="wv-stat-add">
-                      +{analytics.totalAdditions.toLocaleString()}
-                    </span>
-                    <span className="wv-stat-del">
-                      -{analytics.totalDeletions.toLocaleString()}
-                    </span>
+                  <span className="wv-kpi-value-sm">
+                    <LineStatPair
+                      additions={analytics.totalAdditions}
+                      deletions={analytics.totalDeletions}
+                    />
                   </span>
                   <span className="wv-kpi-meta">
                     {analytics.lineStatsCommitsAnalyzed.toLocaleString()} commits diffed
@@ -442,14 +904,10 @@ export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
                             </td>
                             <td className="wv-num-col">
                               {analytics.lineStatsAvailable ? (
-                                <span className="wv-stat-pair">
-                                  <span className="wv-stat-add">
-                                    +{contributor.additions.toLocaleString()}
-                                  </span>
-                                  <span className="wv-stat-del">
-                                    -{contributor.deletions.toLocaleString()}
-                                  </span>
-                                </span>
+                                <LineStatPair
+                                  additions={contributor.additions}
+                                  deletions={contributor.deletions}
+                                />
                               ) : (
                                 <span>—</span>
                               )}
@@ -487,8 +945,22 @@ export const ContributorAnalyticsView = memo(function ContributorAnalyticsView({
                   unitLabel="active days"
                 />
               </div>
+
+              {analytics.cadence ? (
+                <TemporalCadenceSection
+                  cadence={analytics.cadence}
+                  totalCommitsAnalyzed={analytics.totalCommitsAnalyzed}
+                />
+              ) : null}
             </>
           )}
+
+          {analytics.hotspots ? (
+            <RepositoryHotspotsSection
+              hotspots={analytics.hotspots}
+              totalCommitsAnalyzed={analytics.totalCommitsAnalyzed}
+            />
+          ) : null}
         </>
       ) : null}
     </section>

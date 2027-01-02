@@ -12,33 +12,34 @@ RepoLens/
 ├── package.json                   # Frontend dependencies & pnpm scripts
 ├── tsconfig.json                  # Strict TypeScript 6 compiler settings
 ├── eslint.config.js               # ESLint 10 + typescript-eslint + react-hooks
-├── vitest.config.ts               # Vitest 5 + jsdom test configuration
+├── vite.config.ts                 # Vite 8 + Vitest 5 + jsdom build & test configuration
 ├── crates/
-│   └── repolens-core/             # Layer 1: Pure git2 domain engine (no Tauri/UI deps)
+│   └── repolens-core/             # Layer 1: Pure git2 + SQLite cache domain engine (no Tauri/UI deps)
 │       ├── src/
 │       │   ├── lib.rs             # Public crate exports
 │       │   ├── errors.rs          # CoreError & ErrorCode
+│       │   ├── cache/             # SqliteCache, SHA-256 fingerprint invalidation, WAL & LRU eviction
 │       │   ├── repository/        # loader.rs (open_repository_at, resolve_head, canonicalize_clean_path)
 │       │   ├── models/            # Serializable DTOs & bounded safeguard constants
 │       │   └── git/               # references, history, graph, diff, comparison, analytics
-│       └── tests/                 # Tier 1 Rust integration tests
+│       └── tests/                 # Tier 1 Rust integration tests (7 integration suites)
 ├── src-tauri/                     # Layer 2: Tauri v2 desktop runtime shell
 │   ├── capabilities/default.json  # Minimal window permissions (core:default, dialog:allow-open)
 │   ├── tauri.conf.json            # Window config, CSP, bundle metadata
 │   └── src/
 │       ├── main.rs                # Desktop binary entrypoint
-│       ├── lib.rs                 # configure_builder, run(), Tier 2 tauri::test suite
+│       ├── lib.rs                 # configure_builder, run(), Tier 2 tauri::test suite (12 IPC commands)
 │       ├── error.rs               # AppError IPC wrapper
-│       ├── state/sessions.rs      # AppState & RepositorySessionRegistry
+│       ├── state/sessions.rs      # AppState, RepositorySessionRegistry & SqliteCache handle
 │       └── commands/              # repository.rs & inspection.rs IPC handlers
 ├── src/                           # Layer 3: React 19 + TypeScript UI
 │   ├── types/repository.ts        # TS DTO mirrors & AppError helpers
-│   ├── services/tauriClient.ts    # RepoLensApi interface & tauriRepoLensApi
+│   ├── services/tauriClient.ts    # RepoLensApi interface & tauriRepoLensApi (12 IPC commands)
 │   ├── app/                       # App.tsx (workspaceReducer, multi-tab state) & App.css
 │   ├── components/                # Shared ErrorBanner & StatusBadge
 │   ├── features/                  # overview, repository, graph, inspection, compare, analytics
 │   └── styles/tokens.css          # Theme CSS tokens
-└── tests/                         # Tier 3 Vitest + React Testing Library suite
+└── tests/                         # Tier 3 Vitest + React Testing Library suite (8 test files)
 ```
 
 ---
@@ -105,6 +106,9 @@ Real local Git repositories built per test inside isolated `tempfile::TempDir` d
 - `graph_integration.rs`: Topological normalization, mainline continuity, Octopus/multi-branch merges, crossing minimization, boundary stubs, and structural `assert_graph_invariants`.
 - `edge_cases.rs`: Shallow clones (`git clone --depth 1`), annotated tags, non-UTF-8/empty messages, and Windows verbatim prefix cleaning.
 - `phase3_integration.rs`: `inspect_commit_detail`, `compute_commit_diff` (binary, rename, typechange, empty, root, merge, byte/line/file truncation, shallow boundary `DiffUnavailable`), `compare_references`, and `compute_contributor_analytics` (UTC day/month bucketing, identity normalization, bounded line stats).
+- `cache_integration.rs`: Persistent SQLite cache hits across sessions, zero files created inside `.git`, SHA-256 fingerprint invalidation, `bypass_cache`, `clear_repository` / `clear_all`, cross-table LRU eviction, corrupt/locked/read-only/schema-drift auto-healing & fallback, `schema_migrations` & `indexing_runs` lifecycle, and moved/copied repo isolation.
+- `pagination_integration.rs`: Multi-branch offset/limit commit pagination, `hasMore`/`nextOffset` truthfulness, continuous graph lane continuity across merged pages, and `MAX_HISTORY_LIMIT` (`50,000`) boundary clamping.
+- `insights_integration.rs`: `TemporalCadence` UTC weekday/hour bucketing (epoch, leap day, pre-1970 timestamps, tie-breaking), `RepositoryHotspots` top files/extensions ranking (no-extension, binary, huge, deleted, renamed), and delta/hotspot truncation truthfulness.
 
 Run Tier 1 tests:
 ```powershell
@@ -117,7 +121,7 @@ Combines unit tests and full in-process Tauri IPC testing without launching a GU
 
 - `src-tauri/src/state/sessions.rs`: `RepositorySessionRegistry` registration, canonical-path session reuse, lookup, and removal.
 - `src-tauri/src/commands/repository.rs`: Session open/reopen pipelines, UUID parsing, and `CoreError` -> `AppError` conversion.
-- `src-tauri/src/lib.rs`: Full `tauri::test::mock_builder()` harness (`build_mock_app()`, `tauri::test::get_ipc_response`) exercising real `#[tauri::command]` serialization, `#[serde(default)]` partial JSON options, `AppState`, capabilities context, and error responses for all 10 commands including shallow-clone edge cases.
+- `src-tauri/src/lib.rs`: Full `tauri::test::mock_builder()` harness (`build_mock_app()`, `tauri::test::get_ipc_response`) exercising real `#[tauri::command]` serialization, `#[serde(default)]` partial JSON options, `AppState`, capabilities context, and error responses for all 12 IPC commands (`open_repository`, `close_repository`, `get_repository_summary`, `get_references`, `get_commit_history`, `get_commit_graph`, `get_commit_detail`, `get_commit_diff`, `compare_references`, `get_contributor_analytics`, `get_cache_status`, `clear_repository_cache`), including cache lifecycle/bypass/invalidation, pagination, insights, shallow-clone edge cases, and fallback when `cache_dir` is `None`.
 
 Run Tier 2 tests (or full Cargo workspace):
 ```powershell
@@ -127,13 +131,15 @@ cargo test --workspace
 
 ### Tier 3: Frontend Unit & Component Tests (`tests/`)
 
-Powered by Vitest (`environment: 'jsdom'`), `@testing-library/react`, and `@testing-library/jest-dom` (`src/test/setup.ts`) across 6 test files (40+ tests):
+Powered by Vitest (`environment: 'jsdom'`), `@testing-library/react`, and `@testing-library/jest-dom` (`src/test/setup.ts`) across 8 test files (64 tests):
 
 - `tests/accessibilityPolish.test.tsx`: Skip-link (`#main-content`) and semantic landmarks, `aria-controls`/`aria-labelledby` tablist keyboard navigation, stateful `aria-pressed`/SVG titles, and 30-entry LRU inspection cache eviction.
 - `tests/app.test.tsx`: Full `App` multi-session workspace lifecycle with mocked `RepoLensApi`, error banners, recent repositories, filtering, and switching views.
 - `tests/graphLayout.test.ts`: Pure `layout.ts` geometry, Bezier/elbow/boundary SVG paths, zoom anchoring, fit viewport, and `sliceVisibleGraph` virtualization bounds.
 - `tests/graphView.test.tsx`: Interactive `CommitGraphCanvas` wheel zoom/pan, pointer drag suppression, keyboard arrow/Home/End navigation, and match jumping.
 - `tests/inspectionDiff.test.tsx`: `CommitDetailPanel` tabs, parent navigation, `DiffViewer` hunk rendering, expand/collapse controls, and truncation banners.
+- `tests/v02Features.test.tsx`: `v0.2.0` cache status/clear/bypass workflows, paginated history `Load More Commits` + continuous graph sync, `TemporalCadence` / `RepositoryHotspots` UI, race guards, per-tab error isolation, drift recovery, and window-limit consistency.
+- `tests/versionConsistency.test.ts`: Fails loudly if the `0.2.0` version drifts across `Cargo.toml`, `package.json`, `src-tauri/tauri.conf.json`, `README.md`, `CHANGELOG.md`, `SECURITY.md`, and `APP_VERSION` (`src/app/version.ts`).
 - `tests/workspaceViews.test.tsx`: `RepositoryOverviewView`, `BranchComparisonView`, and `ContributorAnalyticsView` interactions, partial-history warnings, and error recovery.
 
 Run frontend checks:

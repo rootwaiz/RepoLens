@@ -454,6 +454,41 @@
   flex-wrap: wrap;
 }
 
+.cache-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.btn-compact {
+  min-height: 28px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.cache-status-pill {
+  font-variant-numeric: tabular-nums;
+}
+
+.cache-status-pill.is-cached {
+  background: var(--accent-muted);
+  border-color: var(--border-accent);
+  color: var(--accent-text);
+}
+
+.cache-status-pill.is-live {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.cache-status-pill.is-fallback {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
 .metric-strip {
   display: flex;
   align-items: center;
@@ -795,6 +830,50 @@
 .workspace-center-content.mode-list .history-scroll {
   flex: 1 1 0;
   min-height: 0;
+}
+
+.history-pagination-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.history-pagination-status {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-pagination-footer.is-cap-reached {
+  background: var(--warn-bg);
+  border-top-color: var(--warn-border);
+}
+
+.history-pagination-cap-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--warn-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-load-more-btn {
+  border-color: var(--border-accent);
+  background: var(--bg-selected);
+  color: var(--accent-text);
+}
+
+.history-load-more-btn:hover:not(:disabled) {
+  background: var(--accent-muted);
+  border-color: var(--accent-strong);
+  color: var(--text-primary);
 }
 
 /* Commit Graph Canvas */
@@ -1233,6 +1312,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .btn,
+  .btn-compact,
+  .history-load-more-btn,
+  .cache-status-pill,
   .view-mode-tab,
   .btn-icon {
     transition: none;
@@ -1244,12 +1326,18 @@
   .workspace-header,
   .sidebar-pane,
   .history-toolbar,
+  .history-pagination-footer,
+  .history-pagination-footer.is-cap-reached,
   .inspector-pane,
   .welcome-panel,
   .recent-item,
   .metric-strip,
   .empty-state,
   .badge,
+  .cache-status-pill,
+  .cache-status-pill.is-cached,
+  .cache-status-pill.is-live,
+  .cache-status-pill.is-fallback,
   .banner,
   .inspector-message,
   .view-mode-tablist,
@@ -1259,13 +1347,25 @@
     border-color: CanvasText;
   }
 
+  .history-pagination-status,
+  .history-pagination-cap-notice {
+    color: CanvasText;
+  }
+
   .btn,
+  .btn-compact,
   .btn-icon,
   .parent-jump-btn,
   .view-mode-tab {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+  }
+
+  .history-load-more-btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: Highlight;
   }
 
   .btn-primary {

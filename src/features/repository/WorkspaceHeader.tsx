@@ -2,13 +2,17 @@ import { memo, useId, useRef, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  Database,
   GitCompare,
   History,
   LayoutDashboard,
   RefreshCw,
+  RotateCcw,
+  Trash2,
 } from 'lucide-react';
+import { APP_VERSION } from '../../app/version';
 import { HeadBadge } from '../../components/StatusBadge';
-import type { RepositorySummary } from '../../types/repository';
+import type { RepositoryCacheStatus, RepositorySummary } from '../../types/repository';
 
 export type WorkspaceView = 'overview' | 'history' | 'compare' | 'analytics';
 
@@ -19,7 +23,7 @@ const WORKSPACE_VIEWS: ReadonlyArray<{ id: WorkspaceView; label: string }> = [
   { id: 'analytics', label: 'Analytics' },
 ];
 
-interface WorkspaceHeaderProps {
+export interface WorkspaceHeaderProps {
   summary: RepositorySummary;
   visibleCommitCount: number;
   historyTruncated: boolean;
@@ -27,15 +31,66 @@ interface WorkspaceHeaderProps {
   selectedReference: string | null;
   historyLimit: number;
   isRefreshing: boolean;
+  cacheStatus?: RepositoryCacheStatus | null;
+  isClearingCache?: boolean;
   activeView?: WorkspaceView;
   viewTabIdPrefix?: string;
   viewPanelId?: string;
   onSelectView?: (view: WorkspaceView) => void;
   onChangeHistoryLimit: (limit: number) => void;
   onRefresh: () => void;
+  onForceRefresh?: () => void;
+  onClearCache?: (clearAll?: boolean) => void;
 }
 
 const LIMIT_OPTIONS = [200, 500, 2000, 5000];
+const CACHE_STORAGE_TOOLTIP_NOTE =
+  'SQLite snapshots are stored unencrypted in OS local app cache (never inside the Git repo); clearing triggers live Git recomputation on demand.';
+
+function formatCacheBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B';
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getCacheBadgeMeta(status: RepositoryCacheStatus): {
+  label: 'SQLite Cache' | 'Live' | 'Cache Fallback';
+  toneClass: string;
+  tooltip: string;
+} {
+  const repoEntries = status.historyEntryCount + status.analyticsEntryCount;
+  const repoSize = formatCacheBytes(status.repositoryCacheBytes);
+  const totalSize = formatCacheBytes(status.totalCacheBytes);
+
+  if (!status.cacheAvailable || status.lastHistorySource === 'unavailable') {
+    return {
+      label: 'Cache Fallback',
+      toneClass: 'cache-status-pill is-fallback',
+      tooltip: `SQLite cache unavailable (live fallback active) — ${repoEntries} repo entries (${repoSize}), ${status.totalCacheEntries} total (${totalSize}). ${CACHE_STORAGE_TOOLTIP_NOTE}`,
+    };
+  }
+
+  if (status.lastHistorySource === 'sqliteCache') {
+    return {
+      label: 'SQLite Cache',
+      toneClass: 'cache-status-pill is-cached',
+      tooltip: `Served from local SQLite cache — ${repoEntries} repo entries (${repoSize}), ${status.totalCacheEntries} total (${totalSize}). ${CACHE_STORAGE_TOOLTIP_NOTE}`,
+    };
+  }
+
+  return {
+    label: 'Live',
+    toneClass: 'cache-status-pill is-live',
+    tooltip: `Live repository traversal — ${repoEntries} repo entries (${repoSize}), ${status.totalCacheEntries} total (${totalSize}). ${CACHE_STORAGE_TOOLTIP_NOTE}`,
+  };
+}
 
 export const WorkspaceHeader = memo(function WorkspaceHeader({
   summary,
@@ -45,17 +100,22 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   selectedReference,
   historyLimit,
   isRefreshing,
+  cacheStatus,
+  isClearingCache = false,
   activeView = 'history',
   viewTabIdPrefix,
   viewPanelId,
   onSelectView,
   onChangeHistoryLimit,
   onRefresh,
+  onForceRefresh,
+  onClearCache,
 }: WorkspaceHeaderProps) {
   const limitSelectId = useId();
   const fallbackTabPrefix = useId();
   const tabPrefix = viewTabIdPrefix ?? fallbackTabPrefix;
   const navTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const cacheBadge = cacheStatus ? getCacheBadgeMeta(cacheStatus) : null;
 
   function handleViewKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!onSelectView) {
@@ -105,6 +165,13 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
               <span>History Truncated ({visibleCommitCount})</span>
             </span>
           ) : null}
+          <span
+            className="badge"
+            aria-label={`Version ${APP_VERSION}`}
+            title={`RepoLens v${APP_VERSION}`}
+          >
+            v{APP_VERSION}
+          </span>
         </div>
         <span className="repo-path" title={summary.path}>
           {summary.path}
@@ -209,6 +276,45 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
           <RefreshCw size={14} aria-hidden="true" />
           <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
         </button>
+
+        {cacheBadge || onForceRefresh || onClearCache ? (
+          <div className="cache-controls" role="group" aria-label="Local cache controls">
+            {cacheBadge ? (
+              <span className={`badge ${cacheBadge.toneClass}`} title={cacheBadge.tooltip}>
+                <Database size={11} aria-hidden="true" />
+                <span>{cacheBadge.label}</span>
+              </span>
+            ) : null}
+
+            {onForceRefresh ? (
+              <button
+                type="button"
+                className="btn btn-compact"
+                onClick={onForceRefresh}
+                disabled={isRefreshing || isClearingCache}
+                aria-busy={isRefreshing || undefined}
+                title="Force refresh bypassing local SQLite cache"
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>Bypass Cache</span>
+              </button>
+            ) : null}
+
+            {onClearCache ? (
+              <button
+                type="button"
+                className="btn btn-compact"
+                onClick={() => onClearCache(false)}
+                disabled={isClearingCache || isRefreshing}
+                aria-busy={isClearingCache || undefined}
+                title="Clear local SQLite cache for this repository (triggers live Git recomputation on demand)"
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>{isClearingCache ? 'Clearing...' : 'Clear Cache'}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );

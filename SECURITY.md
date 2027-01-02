@@ -4,6 +4,7 @@
 
 | Version | Supported |
 |---|---|
+| `0.2.x` | Yes |
 | `0.1.x` | Yes |
 
 ---
@@ -38,7 +39,7 @@ RepoLens is engineered as a **local-first, read-only desktop application** for i
 
 - When opening a repository (`open_repository`), `crates/repolens-core/src/repository/loader.rs` validates that the target path exists and is a directory, discovers the Git repository root via `git2::Repository::discover`, and canonicalizes the path with `canonicalize_clean_path` (stripping Windows `\\?\` and `\\?\UNC\` verbatim prefixes cleanly).
 - `src-tauri/src/state/sessions.rs` (`RepositorySessionRegistry`) maps each opened canonical `PathBuf` to a random UUID v4 session identifier (`Uuid::new_v4()`).
-- All subsequent IPC commands (`get_repository_summary`, `get_references`, `get_commit_history`, `get_commit_graph`, `get_commit_detail`, `get_commit_diff`, `compare_references`, `get_contributor_analytics`, `close_repository`) accept only the opaque UUID session handle rather than arbitrary filesystem paths, and reject unknown or closed sessions with `ErrorCode::RepositoryNotFound`.
+- All subsequent session-scoped IPC commands (`get_repository_summary`, `get_references`, `get_commit_history`, `get_commit_graph`, `get_commit_detail`, `get_commit_diff`, `compare_references`, `get_contributor_analytics`, `get_cache_status`, `close_repository`), as well as repository-scoped `clear_repository_cache` calls (`clearAll` unset or `false`), accept only the opaque UUID session handle rather than arbitrary filesystem paths, and reject unknown or closed sessions with `ErrorCode::RepositoryNotFound`. (`clear_repository_cache` with `clearAll: true` clears the local SQLite cache store globally and still validates any optionally supplied `sessionId`.)
 
 ### 5. Bounded Resource Safeguards (DoS / Memory Exhaustion Defense)
 
@@ -55,7 +56,13 @@ Untrusted or massive repositories (e.g., large monorepos, huge binary blobs, or 
 
 ### 6. Local Storage Footprint
 
-- The Welcome screen stores up to 8 recently opened repository entries (`name`, `path`, `lastOpenedAt`) in the WebView's local storage (`repolens.recentRepos.v1`), which can be cleared entry-by-entry from the UI. No telemetry or analytics are transmitted externally.
+- **WebView recent repositories (`localStorage`)**: The Welcome screen stores up to 8 recently opened repository entries (`name`, `path`, `lastOpenedAt`) in the WebView's local storage (`repolens.recentRepos.v1`), which can be cleared entry-by-entry from the UI.
+- **Persistent SQLite local cache (`repolens-cache.sqlite3`)**: For faster warm reopens, RepoLens stores serialized commit history and contributor analytics snapshots in `repolens-cache.sqlite3` inside the OS user-scoped local application cache directory (`app.path().app_cache_dir()`), powered by `rusqlite` `0.44` (`default-features = false, features = ["bundled"]`).
+  - **Unencrypted local storage**: Cached commit metadata and analytics in `repolens-cache.sqlite3` are stored **unencrypted** on disk and rely on OS user directory permissions for confidentiality.
+  - **Zero `.git` writes & no source blob caching**: RepoLens writes zero files inside `.git` or opened repository directories, and raw repository source trees, working-tree files, and file blobs are **not** cached.
+  - **Parameterized SQL & diagnostic redaction**: All cache queries use parameterized SQL (`rusqlite::params!`), and status diagnostics (`RepositoryCacheStatus.lastError`) redact database paths, parent directories, environment directory paths, and path-like tokens.
+  - **User control**: Cached snapshots are bounded (`64 MiB` / `128` entries / `16 MiB` max entry) and can be cleared per repository or globally from the UI (`clear_repository_cache`)—triggering live Git recomputation on demand—or by removing `repolens-cache.sqlite3` from the OS cache directory.
+- No telemetry or analytics are transmitted externally.
 
 ---
 
@@ -72,6 +79,6 @@ When submitting a report, please include:
 
 - A clear description of the vulnerability and its potential impact.
 - Step-by-step reproduction instructions (and a minimal synthetic Git repository or test fixture if applicable).
-- Your operating system, architecture, and RepoLens version (`0.1.0` or commit hash).
+- Your operating system, architecture, and RepoLens version (`0.2.0` or commit hash).
 
 We appreciate responsible disclosure and will acknowledge valid reports, work on a fix, and credit reporters (unless anonymity is requested) once a patched release is available.

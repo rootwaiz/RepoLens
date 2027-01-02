@@ -1,5 +1,6 @@
 import { memo, useId, useState, type FormEvent } from 'react';
 import { FolderOpen, GitBranch, Trash2 } from 'lucide-react';
+import { APP_VERSION } from '../../app/version';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import type { AppError } from '../../types/repository';
 import type { RecentRepositoryItem } from './recentRepositories';
@@ -47,6 +48,13 @@ export const WelcomeView = memo(function WelcomeView({
               <h1 className="welcome-heading">RepoLens</h1>
               <p className="welcome-tagline">See the history behind your code.</p>
             </div>
+            <span
+              className="badge"
+              aria-label={`Version ${APP_VERSION}`}
+              title={`RepoLens v${APP_VERSION}`}
+            >
+              v{APP_VERSION}
+            </span>
           </div>
         </div>
 

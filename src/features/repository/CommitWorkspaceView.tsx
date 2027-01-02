@@ -6,16 +6,19 @@ import { CommitHistoryList } from './CommitHistoryList';
 
 export type HistoryViewMode = 'split' | 'graph' | 'list';
 
-interface CommitWorkspaceViewProps {
+export interface CommitWorkspaceViewProps {
   sessionKey: string;
   history: CommitHistory;
   graph: CommitGraph;
   selectedCommitOid: string | null;
   includeRemoteBranches: boolean;
   includeTags: boolean;
+  isLoadingMore?: boolean;
+  isRefreshing?: boolean;
   onToggleRemoteBranches: (next: boolean) => void;
   onToggleTags: (next: boolean) => void;
   onSelectCommit: (oid: string) => void;
+  onLoadMore?: () => void;
 }
 
 const VIEW_MODES: ReadonlyArray<{ id: HistoryViewMode; label: string }> = [
@@ -44,9 +47,12 @@ export const CommitWorkspaceView = memo(function CommitWorkspaceView({
   selectedCommitOid,
   includeRemoteBranches,
   includeTags,
+  isLoadingMore = false,
+  isRefreshing = false,
   onToggleRemoteBranches,
   onToggleTags,
   onSelectCommit,
+  onLoadMore,
 }: CommitWorkspaceViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [mergesOnly, setMergesOnly] = useState(false);
@@ -106,6 +112,10 @@ export const CommitWorkspaceView = memo(function CommitWorkspaceView({
 
   const showGraph = viewMode === 'split' || viewMode === 'graph';
   const showList = viewMode === 'split' || viewMode === 'list';
+  const hasMoreCommits = Boolean(history.hasMore ?? history.historyTruncated);
+  const reachedWorkspaceCap = history.historyTruncated && history.hasMore === false;
+  const loadedCountText = history.visibleCommitCount.toLocaleString();
+  const filteredCountText = filteredCommits.length.toLocaleString();
 
   return (
     <section className="history-pane" aria-label="Commit history and graph">
@@ -189,8 +199,11 @@ export const CommitWorkspaceView = memo(function CommitWorkspaceView({
 
         <div className="history-meta" aria-live="polite">
           <span>
-            Showing {filteredCommits.length.toLocaleString()} of{' '}
-            {history.visibleCommitCount.toLocaleString()} commits
+            {history.historyTruncated
+              ? reachedWorkspaceCap
+                ? `Showing ${filteredCountText} of ${loadedCountText} loaded commits (50,000-commit cap reached)`
+                : `Showing ${filteredCountText} of ${loadedCountText} loaded commits (more available)`
+              : `Showing ${filteredCountText} of ${loadedCountText} commits`}
           </span>
         </div>
       </div>
@@ -200,10 +213,13 @@ export const CommitWorkspaceView = memo(function CommitWorkspaceView({
           <div className="banner-content">
             <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
-              History is truncated at {history.historyLimit.toLocaleString()} commits (
+              History is truncated at {loadedCountText} loaded commit
+              {history.visibleCommitCount === 1 ? '' : 's'} (
               {history.missingParentIds.length} boundary parent commit
-              {history.missingParentIds.length === 1 ? '' : 's'} not loaded). Increase the limit to
-              inspect older commits.
+              {history.missingParentIds.length === 1 ? '' : 's'} not loaded).{' '}
+              {reachedWorkspaceCap
+                ? 'The 50,000-commit workspace cap has been reached.'
+                : 'Load more commits below or increase the History Limit to inspect older commits.'}
             </span>
           </div>
         </div>
@@ -245,6 +261,33 @@ export const CommitWorkspaceView = memo(function CommitWorkspaceView({
           />
         ) : null}
       </div>
+
+      {hasMoreCommits && onLoadMore ? (
+        <div className="history-pagination-footer">
+          <span className="history-pagination-status" aria-live="polite">
+            Loaded {loadedCountText} commit{history.visibleCommitCount === 1 ? '' : 's'} — older
+            commits available
+          </span>
+          <button
+            type="button"
+            className="btn history-load-more-btn"
+            onClick={onLoadMore}
+            disabled={isLoadingMore || isRefreshing}
+            aria-busy={isLoadingMore || undefined}
+          >
+            {isLoadingMore ? 'Loading More Commits...' : 'Load More Commits'}
+          </button>
+        </div>
+      ) : reachedWorkspaceCap ? (
+        <div className="history-pagination-footer is-cap-reached">
+          <span className="history-pagination-cap-notice" aria-live="polite">
+            <AlertTriangle size={14} aria-hidden="true" />
+            <span>
+              Loaded {loadedCountText} commits — reached the 50,000-commit workspace cap.
+            </span>
+          </span>
+        </div>
+      ) : null}
     </section>
   );
 });
